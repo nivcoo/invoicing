@@ -104,7 +104,6 @@ export interface CreditAllocation {
 }
 
 export interface FiscalDocument extends FiscalAmounts {
-  brand?: Pick<FiscalBrand, "key" | "name" | "footer" | "logoWidth" | "logoHeight"> & { logoSha256: string };
   euro?: { rate: EuroRate; net: number; vat: number };
   format?: DocumentFormat;
   france?: FrenchTerms;
@@ -113,4 +112,9 @@ export interface FiscalDocument extends FiscalAmounts {
   test: boolean;
   seller: FiscalParty;
   original: { number: string; issuedAt: number; reason: string; allocations?: CreditAllocation[] } | null;
+}
+
+export interface IssuedDocument extends FiscalDocument {
+  brand: Pick<FiscalBrand, "key" | "name" | "footer" | "logoWidth" | "logoHeight"> & { logoSha256: string };
+  format: DocumentFormat;
 }

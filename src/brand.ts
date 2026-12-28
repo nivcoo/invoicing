@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { FiscalBrand, FiscalDocument } from "./model.js";
+import type { FiscalBrand, IssuedDocument } from "./model.js";
 
 export function logoSize({ logoWidth = 108, logoHeight = 22 }: FiscalBrand) {
   if (!Number.isFinite(logoWidth) || !Number.isFinite(logoHeight) ||
@@ -19,9 +19,8 @@ export function brandSnapshot(brand: FiscalBrand) {
   return { ...(key ? { key } : {}), name, footer, ...logoSize(brand), logoSha256: logoHash(brand) };
 }
 
-export function documentBrand(doc: FiscalDocument, brand: FiscalBrand) {
-  if (!doc.brand) return brand;
-  if (doc.brand.key !== brand.key || doc.brand.logoSha256 !== logoHash(brand))
+export function creditBrand(original: IssuedDocument, brand: FiscalBrand) {
+  if (original.brand.key !== brand.key || original.brand.logoSha256 !== logoHash(brand))
     throw new Error("Fiscal brand mismatch");
-  return { ...brand, ...doc.brand };
+  return { ...brand, ...original.brand };
 }

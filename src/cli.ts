@@ -229,12 +229,8 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
     const amounts = invoiceAmounts(input, country, taxPoint);
     const overrides = fields<Presentation>(input.presentation ?? {}, ["brand", "language", "name", "footer", "format"]);
     const selected = overrides.brand ?? input.brand;
-    let brand = selected === undefined ? undefined : identifier(selected, "brand");
-    if (!brand && Object.keys(profiles(options)).length) {
-      const prior = await existingDocument(config, account, invoice, invoice);
-      if (!prior || prior.original) throw new RequestError("Missing invoice brand");
-      brand = prior.brand?.key;
-    }
+    const brand = selected === undefined ? undefined : identifier(selected, "brand");
+    if (!brand && Object.keys(profiles(options)).length) throw new RequestError("Missing invoice brand");
     const view = await presentation(options, country, { ...overrides, brand, language: overrides.language ?? input.language });
     const issuance: Invoicing = { ...config, archive, ...view };
     if (country === "FR") issuance.frenchTerms = async () => fields<FrenchTerms>(input.france, [
@@ -250,8 +246,8 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
   if (source === invoice) throw new RequestError("Credit source must differ from invoiceRef");
   const original = await existingDocument(config, account, invoice, invoice);
   if (!original || original.original) throw new RequestError("Invoice not found");
-  if (input.brand !== undefined && input.brand !== original.brand?.key) throw new RequestError("Fiscal brand mismatch");
-  const { brand } = await presentation(options, country, { brand: original.brand?.key }, original.format);
+  if (input.brand !== undefined && input.brand !== original.brand.key) throw new RequestError("Fiscal brand mismatch");
+  const { brand } = await presentation(options, country, { brand: original.brand.key }, original.format);
   return issueCredit({ ...config, archive, brand }, account, event, invoice, original, {
     source, taxPoint, amount: integer(input.amount, "amount"), reason: text(input.reason, "reason"),
     vat: input.vat === undefined ? undefined : integer(input.vat, "vat", 0),

@@ -1,7 +1,7 @@
 import { invoiceSeries, type InvoiceNumbering } from "../numbering.mjs";
 import type { InvoiceDatabase } from "./database.js";
 import type { loadEuroRate, loadQuarterRate } from "./exchange.js";
-import type { DocumentFormat, FiscalAmounts, FiscalBrand, FiscalDocument, FiscalParty, FrenchTerms } from "./model.js";
+import type { DocumentFormat, FiscalAmounts, FiscalBrand, IssuedDocument, FiscalParty, FrenchTerms } from "./model.js";
 
 export interface FiscalAccount {
   id: string;
@@ -30,7 +30,7 @@ export interface Invoicing extends FiscalLedger {
   brand: FiscalBrand;
   format?: Partial<DocumentFormat>;
   frenchTerms?(account: FiscalAccount, invoice: string, amounts: FiscalAmounts): Promise<FrenchTerms>;
-  notify?(account: FiscalAccount, number: string, document: Readonly<FiscalDocument>): Promise<void>;
+  notify?(account: FiscalAccount, number: string, document: Readonly<IssuedDocument>): Promise<void>;
 }
 
 export function seriesFor({ firstNumber, seller, numbering }: FiscalSeries) {

@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { fiscalPosition, seriesFor, verifySeries, type FiscalAccount, type FiscalLedger, type Invoicing } from "./config.js";
-import { supportsCurrency, type CreditAllocation, type FiscalAmounts, type FiscalDocument } from "./model.js";
+import { supportsCurrency, type CreditAllocation, type FiscalAmounts, type IssuedDocument } from "./model.js";
 import { loadEuroRate, toEuroMinor } from "./exchange.js";
 import { renderDocument } from "./pdf.js";
-import { brandSnapshot } from "./brand.js";
+import { brandSnapshot, creditBrand } from "./brand.js";
 import { documentFormat } from "./format.js";
 import { creditAmounts, type CreditedLine } from "./amounts.js";
 import { identifier, testFlag } from "./database.js";
@@ -36,8 +36,8 @@ async function documentInSeries(config: FiscalLedger, account: FiscalAccount, so
      WHERE provider=? AND source=${identifier(config.db)} AND number BETWEEN ? AND ?`,
   ).bind(config.provider, source, config.firstNumber, lastNumber).first<Stored>();
   if (!record) return null;
-  const doc = JSON.parse(record.snapshot) as FiscalDocument;
-  if (record.account_id !== account.id || record.invoice_ref !== invoice ||
+  const doc = JSON.parse(record.snapshot) as IssuedDocument;
+  if (!doc.brand || !doc.format || record.account_id !== account.id || record.invoice_ref !== invoice ||
       doc.test !== config.test || doc.seller.country !== config.seller.country ||
       doc.seller.registration !== config.seller.registration || seriesFor(config).parse(doc.number) === null)
     throw new Error("Fiscal document identity mismatch");
@@ -66,7 +66,7 @@ export async function readDocumentPdf(config: FiscalLedger, accountId: string, n
   return (await storedPdf(config, accountId, position))?.pdf ?? null;
 }
 
-async function deliver(config: Invoicing, account: FiscalAccount, doc: FiscalDocument) {
+async function deliver(config: Invoicing, account: FiscalAccount, doc: IssuedDocument) {
   const number = doc.number;
   const position = fiscalPosition(config, number);
   const state = await config.db.prepare("SELECT completed_at FROM fiscal_document_state WHERE number=?")
@@ -104,7 +104,7 @@ async function creditedLines(config: Invoicing, original: string, next: number) 
 }
 
 async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, credit?: {
-  original: FiscalDocument; adjustment: Adjustment;
+  original: IssuedDocument; adjustment: Adjustment;
 }) {
   if (!config.test && !config.archive) throw new Error("Missing fiscal archive");
   if (!credit && issue.amounts.lines.some((line) => line.originalLine !== undefined || line.returnedQuantity !== undefined))
@@ -116,7 +116,7 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
       throw new Error("Fiscal credit origin mismatch");
     credit = { original, adjustment: credit.adjustment };
   }
-  const format = credit?.original.format ?? documentFormat(config.seller.country, config.format);
+  const format = credit ? credit.original.format : documentFormat(config.seller.country, config.format);
   let rate = credit?.original.euro?.rate;
   let france = credit?.original.france;
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -129,7 +129,7 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
       .first<{ next: number; previous: number; credited: number; creditedVat: number }>();
     const prior = await documentInSeries(config, account, issue.source, issue.invoice, lastNumber);
     if (prior) {
-      if (prior.brand?.key !== config.brand.key || prior.currency !== issue.amounts.currency ||
+      if (prior.brand.key !== config.brand.key || prior.currency !== issue.amounts.currency ||
           (!credit && (prior.net !== issue.amounts.net || prior.vat !== issue.amounts.vat)) ||
           prior.gross !== (credit ? -credit.adjustment.amount : issue.amounts.gross) ||
           (credit?.adjustment.vat !== undefined && prior.vat !== -credit.adjustment.vat) ||
@@ -163,8 +163,8 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
       france ??= await config.frenchTerms?.(account, issue.invoice, amounts);
     const customer = france?.customerSiren && !amounts.customer.registration
       ? { ...amounts.customer, registration: france.customerSiren } : amounts.customer;
-    const doc: FiscalDocument = {
-      ...amounts, customer, format, brand: credit?.original.brand ?? brandSnapshot(config.brand),
+    const doc: IssuedDocument = {
+      ...amounts, customer, format, brand: credit ? credit.original.brand : brandSnapshot(config.brand),
       ...(france ? { france } : {}), number: seriesFor(config).format(position.next),
       ...(euro ? { euro } : {}),
       issuedAt: Math.max(Math.floor(Date.now() / 1000), position.previous),
@@ -174,7 +174,7 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
         ...(credit.adjustment.allocations ? { allocations: credit.adjustment.allocations } : {}),
       } : null,
     };
-    const pdf = await renderDocument(doc, config.brand);
+    const pdf = await renderDocument(doc, credit ? creditBrand(credit.original, config.brand) : config.brand);
     if (pdf.byteLength > 1500000) throw new Error("Fiscal PDF too large");
     if (await insertDocument(config, account, issue, doc, pdf, position.next, lastNumber)) {
       await deliver(config, account, doc);
@@ -184,7 +184,7 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
   throw new Error("Concurrent fiscal issuance");
 }
 
-async function insertDocument(config: Invoicing, account: FiscalAccount, issue: Issue, doc: FiscalDocument,
+async function insertDocument(config: Invoicing, account: FiscalAccount, issue: Issue, doc: IssuedDocument,
   pdf: Uint8Array, next: number, lastNumber: number) {
   const insert = `INSERT INTO fiscal_documents(number,account_id,provider,source,invoice_ref,event_ref,original_number,
     issued_at,tax_point,currency,net,vat,gross,snapshot,pdf,sha256)`;
@@ -221,7 +221,7 @@ export function issueInvoice(config: Invoicing, account: FiscalAccount, event: s
 }
 
 export async function issueCredit(config: Invoicing, account: FiscalAccount, event: string, invoice: string,
-  original: FiscalDocument, adjustment: Adjustment) {
+  original: IssuedDocument, adjustment: Adjustment) {
   if (adjustment.allocations !== undefined &&
       (!Array.isArray(adjustment.allocations) || adjustment.allocations.some((entry) => !entry)))
     throw new Error("Invalid fiscal credit allocations");

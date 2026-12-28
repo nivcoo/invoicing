@@ -7,7 +7,7 @@ export type { FiscalAccount, FiscalArchive, FiscalLedger, FiscalSeries, Invoicin
 export type { CreditAllocation, DocumentFormat, DocumentLanguage, FrenchTerms } from "./model.js";
 export { operationKind, translationLanguages, type TranslationLanguage } from "./model.js";
 export { documentFormat, defaultFormat, languageFor } from "./format.js";
-export type { FiscalAmounts, FiscalBrand, FiscalDocument, FiscalLine, FiscalParty } from "./model.js";
+export type { FiscalAmounts, FiscalBrand, FiscalDocument, FiscalLine, FiscalParty, IssuedDocument } from "./model.js";
 export { creditAmounts } from "./amounts.js";
 export { renderDocument } from "./pdf.js";
 export { type Adjustment, existingDocument, issueCredit, issueInvoice, readDocumentPdf } from "./ledger.js";

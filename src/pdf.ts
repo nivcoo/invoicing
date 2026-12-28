@@ -1,7 +1,7 @@
 import { isInvoiceNumber } from "../numbering.mjs";
 import type { PDFPage } from "pdf-lib";
 import { documentFormat, translationLanguage } from "./format.js";
-import { documentBrand, logoSize } from "./brand.js";
+import { logoSize } from "./brand.js";
 import { frenchMentions } from "./france.js";
 import { documentLabels } from "./labels.js";
 import { discountLabel, itemLabel } from "./locales/categories.js";
@@ -58,7 +58,6 @@ function checkDocument(doc: FiscalDocument) {
 }
 
 export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand): Promise<Uint8Array> {
-  brand = documentBrand(doc, brand);
   const format = documentFormat(doc.seller.country, doc.format);
   checkDocument(doc);
   const [{ PDFDocument, PageSizes, rgb }, { documentText }] = await Promise.all([

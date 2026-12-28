@@ -150,9 +150,9 @@ $this->app->bind(
 
 `Invoicing::invoice($sale)` appelle le présentateur pour chaque vente. Une présentation passée explicitement remplace le présentateur pour cet appel. Les valeurs fournies ont priorité sur les champs de la vente, puis sur le profil et les valeurs globales. La configuration partagée reste intacte. Aucune fermeture à stocker dans la configuration ou le job.
 
-La facture conserve la clé de marque, le nom, le pied de page, les dimensions, l’empreinte du PNG et le format. La clé de dédoublonnage reste commune aux enseignes. Une même référence rejouée sous une autre marque est refusée. Une reprise sans clé retrouve celle de la pièce déjà enregistrée. `Invoicing::credit($adjustment)` reprend la présentation de l’original sans appeler le présentateur. Les téléchargements servent toujours le PDF archivé.
+La facture conserve la clé de marque, le nom, le pied de page, les dimensions, l’empreinte du PNG et le format. La clé de dédoublonnage reste commune aux enseignes. Rejouer chaque vente avec la même marque. `Invoicing::credit($adjustment)` reprend la présentation de l’original sans appeler le présentateur. Les téléchargements servent toujours le PDF archivé.
 
-Pour changer de logo, garder le fichier et le profil précédents et créer une nouvelle clé. Une empreinte différente bloque l’avoir avant la numérotation. Si le premier logo était celui de `brand`, conserver ce réglage pour les pièces sans clé et créer les nouvelles enseignes dans `brands`. Les pièces antérieures à la 2.1 utilisent la présentation par défaut pour les nouveaux avoirs.
+Pour changer de logo, garder le fichier et le profil précédents et créer une nouvelle clé. Une empreinte différente bloque l’avoir avant la numérotation. Conserver le logo par défaut pour les factures émises sans profil.
 
 ## JavaScript et TypeScript
 
@@ -170,14 +170,7 @@ Initialiser une seule fois sur une base sans registre. Choisir la migration Lara
 
 Le registre sépare les pièces et PDF immuables (`fiscal_documents`), le suivi du règlement et de la livraison (`fiscal_document_state`), la série (`fiscal_series`) et les publications de change (`fiscal_ecb_publications`). D1 fixe la série dans le schéma et la première pièce. Seul l’adaptateur Stripe ajoute des curseurs de rapprochement. Laravel refuse d’annuler la migration d’un registre non vide. Une reconstruction complète telle que `migrate:fresh` détruit les données.
 
-### Passage de la version 1 à la version 2
-
-**Le schéma change.** Sauvegarder la base et l’archive, tester la reprise sur une copie et suspendre les écritures avant la bascule. Ne jamais relancer `init` sur un registre existant.
-
-1. Préparer un registre v2 séparé avec les mêmes émetteur, mode, série, premier numéro et prestataires.
-2. Recopier les colonnes insérables de `fiscal_documents` dans l’ordre des numéros, PDF, empreintes et instantanés inclus. Les déclencheurs créent l’état de chaque pièce et mettent à jour le compteur MySQL.
-3. Renseigner `fiscal_document_state.status` depuis `fiscal_settlements.status` et `completed_at` depuis `fiscal_delivery.completed_at` par numéro. Conserver les valeurs absentes à `NULL`. Recopier les publications BCE et les éventuels curseurs Stripe.
-4. Comparer les numéros, les états, les totaux, les empreintes des PDF et les journaux avant de basculer. Garder l’ancien registre en lecture seule.
+La version 2.1 exige la présentation complète dans chaque instantané émis (`IssuedDocument`). Utiliser un registre neuf ou un registre v2 vide. Les pièces émises avec un ancien format ne peuvent pas servir de base à un nouvel avoir ou à une reprise d’émission. Ne jamais relancer `init` sur un registre existant.
 
 ### MySQL et MariaDB
 
@@ -340,7 +333,7 @@ Les deux carnets coûtent 24,00 € TTC avant la remise de 2,40 €. La personna
 
 ### Marques en JavaScript
 
-Préparer les ressources de chaque logo une fois avec `pdfAssets`. Pour émettre, passer une copie de la configuration avec `brand: { ...assets, key: "local", name: "Atelier", footer: "atelier.example" }` et les options `format` souhaitées. Pour un avoir, sélectionner la marque avec `original.brand?.key` dans la configuration serveur puis appeler `issueCredit`. Ne jamais modifier la configuration d’une autre vente en cours.
+Préparer les ressources de chaque logo une fois avec `pdfAssets`. Pour émettre, passer une copie de la configuration avec `brand: { ...assets, key: "local", name: "Atelier", footer: "atelier.example" }` et les options `format` souhaitées. Pour un avoir, sélectionner la marque avec `original.brand.key` dans la configuration serveur puis appeler `issueCredit`. Ne jamais modifier la configuration d’une autre vente en cours.
 
 ### React et navigateur
 
