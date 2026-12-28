@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import fontkit from "@pdf-lib/fontkit";
+import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFRawStream } from "pdf-lib";
+import { pdfAssets } from "../assets.mjs";
+import {
+  creditReason, documentFormat, languageFor, renderDocument, serviceDescription, translationLanguages,
+  type FiscalDocument,
+} from "../src/index.js";
+import { documentLabels } from "../src/labels.js";
+
+const logo = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="32"><circle cx="16" cy="16" r="15"/></svg>';
+const time = Date.UTC(2026, 11, 1) / 1000;
+const france = {
+  legalForm: "SAS", registryCity: "Paris", shareCapitalCents: 500000, customerType: "business" as const,
+  vatOnDebits: true, earlyPaymentDiscount: "Néant", latePaymentRate: "12 %", dueAt: time,
+  serviceAt: time, customerBillingAddress: "BP 42, Lyon", sellerBillingAddress: "Paris", purchaseOrder: "BC-123",
+};
+
+function sample(country: string, preferred: string, credit: boolean): FiscalDocument {
+  const language = languageFor(country, preferred);
+  const number = country === "FR" ? "4000000001" : "3000000001";
+  const amounts = credit ? { net: -2500, vat: -500, gross: -3000 } : { net: 2500, vat: 500, gross: 3000 };
+  return {
+    ...amounts, test: true, original: credit ? { number, issuedAt: time, reason: creditReason(language, true) } : null,
+    issuedAt: time, taxPoint: time, number: credit ? String(Number(number) + 1) : number,
+    seller: { country, address: "Rue Exemple", name: "Démo", registration: "123456782", vatId: country + "11123456782" },
+    customer: { country: "FR", name: "Client", address: "Paris", registration: "987654324", vatId: "FR14987654324" },
+    format: documentFormat(country, { language }), france: country === "FR" ? france : undefined,
+    lines: [{
+      ...amounts, kind: "services" as const, quantity: 1, rate: 20, start: time, end: time + 86400,
+      description: serviceDescription(language, credit ? "credit" : "proration", "Pro"),
+    }],
+    currency: "EUR", taxReason: "standard",
+  };
+}
+
+test("localized invoices and credits retain the issuer language and render with the bundled fonts", async () => {
+  const brand = { ...await pdfAssets(logo), name: "Démo", footer: "Démo", logoWidth: 120, logoHeight: 28 };
+  for (const country of ["BG", "FR"]) {
+    for (const code of translationLanguages) {
+      for (const credit of [false, true]) {
+        const doc = sample(country, code, credit);
+        const { primary, secondary } = documentLabels(doc.format!.language);
+        const kind = credit ? "credit" : "invoice";
+        const pdf = await PDFDocument.load(await renderDocument(doc, brand));
+        const title = pdf.getTitle()!;
+        assert.ok(title.includes(primary[kind]));
+        if (secondary) assert.ok(title.includes(secondary[kind]));
+        assert.equal(primary.locale, country === "FR" ? "fr-FR" : "bg-BG");
+      }
+    }
+  }
+});
+
+test("embedded TrueType subsets preserve odd glyph offsets", async () => {
+  const brand = { ...await pdfAssets(logo, []), name: "Démo", footer: "Démo" };
+  const pdf = await PDFDocument.load(await renderDocument(sample("BG", "en", false), brand));
+  const fontFile = PDFName.of("FontFile2");
+  let fonts = 0;
+  for (const [, object] of pdf.context.enumerateIndirectObjects()) {
+    if (!(object instanceof PDFDict) || !object.has(fontFile)) continue;
+    const stream = object.lookup(fontFile);
+    assert.ok(stream instanceof PDFRawStream);
+    const font = fontkit.create(decodePDFRawStream(stream).decode());
+    assert.ok(font.getGlyph(1).path.bbox.width > 0);
+    fonts++;
+  }
+  assert.equal(fonts, 2);
+});
+
+test("language selection, palette, font coverage and logo bounds are explicit", async () => {
+  assert.equal(languageFor("FR", "fr-CA"), "fr");
+  assert.equal(languageFor("BG", "pt_BR"), "bg-pt");
+  assert.equal(languageFor("BG", "zh-CN"), "bg-zh");
+  assert.equal(languageFor("BG", "unknown"), "bg-en");
+  assert.throws(() => documentFormat("FR", { language: "bg-en" }));
+  for (const key of ["accent", "ink", "muted", "rule", "paper"])
+    assert.throws(() => documentFormat("BG", { [key]: "orange" }));
+  const brand = { ...await pdfAssets(logo, ["en"]), name: "Démo", footer: "Démo" };
+  assert.deepEqual(brand.scripts, {});
+  await assert.rejects(renderDocument(sample("BG", "ja", false), brand), /unsupported fiscal text/);
+  await assert.rejects(renderDocument(sample("FR", "en", false), { ...brand, logoWidth: 190 }), /logo dimensions/);
+});

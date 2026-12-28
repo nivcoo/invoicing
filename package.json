@@ -1,0 +1,70 @@
+{
+  "name": "@nivcoo/invoicing",
+  "version": "1.0.0",
+  "description": "Generate multilingual PDF invoices and credit notes with a SQLite or D1 ledger and optional Stripe integration.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nivcoo/invoicing.git"
+  },
+  "license": "UNLICENSED",
+  "packageManager": "pnpm@12.23.0",
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node fontkit.mjs",
+    "prepack": "pnpm build",
+    "test": "node fontkit.mjs && node --import tsx --test \"test/*.test.ts\"",
+    "check": "tsc --noEmit"
+  },
+  "imports": {
+    "#fontkit": {
+      "types": "@pdf-lib/fontkit",
+      "default": "./dist/fontkit.js"
+    }
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./stripe": "./dist/stripe/index.js",
+    "./assets": "./assets.mjs",
+    "./schema": "./schema.mjs",
+    "./filesystem": "./dist/filesystem.js",
+    "./sqlite": "./dist/sqlite.js"
+  },
+  "files": [
+    "dist",
+    "fontkit.LICENSE",
+    "fonts/*.ttf",
+    "fonts/OFL.txt",
+    "assets.mjs",
+    "assets.d.mts",
+    "numbering.mjs",
+    "numbering.d.mts",
+    "schema.mjs",
+    "schema.d.mts",
+    "schema.sql",
+    "stripe.sql"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@expo-google-fonts/inter": "0.4.3",
+    "@resvg/resvg-js": "2.6.2",
+    "pako": "1.0.11",
+    "pdf-lib": "1.17.1",
+    "regenerator-runtime": "0.14.1"
+  },
+  "peerDependencies": {
+    "stripe": "23.2.0"
+  },
+  "peerDependenciesMeta": {
+    "stripe": { "optional": true }
+  },
+  "devDependencies": {
+    "@pdf-lib/fontkit": "1.1.1",
+    "@types/node": "26.6.11",
+    "stripe": "23.2.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}

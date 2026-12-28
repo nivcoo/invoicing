@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.tgz
+*.log
+.npmrc
+.env*
+.idea/
+.DS_Store

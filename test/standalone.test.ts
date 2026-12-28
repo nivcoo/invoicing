@@ -1,0 +1,279 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { pdfAssets } from "../assets.mjs";
+import { PDFDocument } from "pdf-lib";
+import { invoiceSchema } from "../schema.mjs";
+import {
+  invoiceSeries, isInvoiceNumber, priceLine, invoiceTotals, existingDocument, fiscalHistory, fiscalInvoiceNumber, issueCredit, issueInvoice, readDocumentPdf, salesJournalCsv,
+  type FiscalAmounts, type Invoicing,
+} from "../src/index.js";
+import { sqliteDatabase } from "../src/sqlite.js";
+
+test("the SQLite adapter keeps bytes and distinguishes empty results from missing columns", async (t) => {
+  const sqlite = new DatabaseSync(":memory:", { readBigInts: true, returnArrays: true });
+  t.after(() => sqlite.close());
+  sqlite.exec("CREATE TABLE documents (id INTEGER PRIMARY KEY, pdf BLOB)");
+  const db = sqliteDatabase(sqlite);
+  const bytes = new Uint8Array([0, 1, 128, 255]);
+  const insert = db.prepare("INSERT OR IGNORE INTO documents (id, pdf) VALUES (?1, ?2)");
+  assert.equal((await insert.bind(3000000001, bytes).run()).meta.changes, 1);
+  assert.equal((await insert.bind(3000000001, null).run()).meta.changes, 0);
+  const query = db.prepare("SELECT id, pdf FROM documents WHERE id = ?");
+  const found = query.bind(3000000001);
+  assert.deepEqual(await found.first<Uint8Array>("pdf"), bytes);
+  assert.equal((await found.all<{ id: number }>()).results[0].id, 3000000001);
+  assert.equal(await query.bind(3000000002).first(), null);
+  assert.equal(await db.prepare("SELECT NULL AS value").bind().first("value"), null);
+  await assert.rejects(found.first("missing"), /Missing invoice query column/);
+  await assert.rejects(db.prepare("SELECT 1e999 AS amount").bind().all(), /Invalid invoice query value/);
+});
+
+async function ledger(t: TestContext, firstNumber: number, country = "BG", numbering?: Invoicing["numbering"]) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 8, 15, 12) });
+  const sqlite = new DatabaseSync(":memory:");
+  t.after(() => sqlite.close());
+  sqlite.exec(await invoiceSchema(firstNumber, country, numbering));
+  const logo = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="30"><path d="M0 30L50 0L100 30Z"/></svg>';
+  const { fonts, wordmark } = await pdfAssets(logo);
+  const notices: string[] = [];
+  const config: Invoicing = {
+    db: sqliteDatabase(sqlite), provider: "first", test: true, firstNumber, numbering, archive: null,
+    brand: { name: "Peak", wordmark, fonts, footer: "Peak · peak.example" },
+    seller: { name: "Peak Example Ltd", address: "1 Test St, Sofia", country: "BG", registration: "000000000", vatId: "BG000000000" },
+    async notify(account, number) { notices.push(account.id + "/" + number); },
+  };
+  const account = { id: "buyer", owner_user_id: "owner" };
+  const taxPoint = Date.now() / 1000;
+  const amounts: FiscalAmounts = {
+    customer: { name: "Example Buyer", address: "2 Test St, Sofia", country: "BG", registration: null, vatId: null },
+    taxPoint, taxReason: "standard", currency: "eur", net: 1000, vat: 200, gross: 1200,
+    lines: [{ description: "Peak", kind: "services" as const, quantity: 1, start: null, end: null, rate: 20, net: 1000, vat: 200, gross: 1200 }],
+  };
+  const issue = (target = config, source = "in_sale") => issueInvoice(target, account, "evt_sale", source, amounts);
+  return { config, account, notices, taxPoint, issue, amounts };
+}
+
+test("foreign sales freeze one ECB rate and reverse the exact EUR totals across partial credits", async (t) => {
+  const { config, account, amounts, taxPoint, issue } = await ledger(t, 3000000001);
+  amounts.currency = "usd";
+  config.loadEuroRate = async () => { throw new Error("Missing ECB rate"); };
+  await assert.rejects(issue(), /Missing ECB/);
+  assert.equal(await existingDocument(config, account, "in_sale", "in_sale"), null);
+  const rate = { date: "2026-09-14", currency: "usd", unitsPerEuro: "1.2000",
+    dayPublishedAt: Date.parse("2026-09-15T13:55:03Z") / 1000 } as const;
+  t.mock.timers.tick(2 * 3600 * 1000);
+  config.loadEuroRate = async (currency, at) => {
+    assert.deepEqual([currency, at], ["usd", taxPoint]);
+    return rate;
+  };
+  const original = await issue();
+  assert.equal(original.number, "3000000001");
+  assert.deepEqual(original.euro, { rate, net: 833, vat: 167 });
+  config.loadEuroRate = async () => { throw new Error("No second conversion"); };
+  assert.deepEqual(await issue(), original);
+  await assert.rejects(issueInvoice(config, account, "other", "in_sale", { ...amounts, currency: "gbp" }), /replay/);
+  const totals = { net: original.euro!.net, vat: original.euro!.vat };
+  for (let index = 0; index < 3; index++) {
+    const credit = await issueCredit(config, account, "refund", "in_sale", original, {
+      amount: 400, source: "re_" + index, taxPoint: taxPoint + 86400 * 40, reason: "Refund",
+    });
+    assert.deepEqual(credit.euro?.rate, rate);
+    totals.net += credit.euro!.net;
+    totals.vat += credit.euro!.vat;
+  }
+  assert.deepEqual(totals, { net: 0, vat: 0 });
+  const csv = await new Response(await salesJournalCsv(config, "2026-09")).text();
+  assert.match(csv, /"USD";10,00;2,00;12,00;open;2026-09-14;1,2000;8,33;1,67;10,00;/);
+});
+
+test("a French profile freezes the seller, terms and format, and refuses another issuer on the same series", async (t) => {
+  const { config, account, issue, amounts, taxPoint } = await ledger(t, 4000000001, "FR");
+  config.seller = { country: "FR", name: "Peak SAS", registration: "000000000", vatId: "FR00000000000",
+    address: "1 rue Exemple, 75001 Paris, France" };
+  amounts.customer = { name: "Buyer", address: "2 rue Exemple, 69002 Lyon", country: "FR",
+    registration: null, vatId: "FR00999999999" };
+  await assert.rejects(issue(), /French invoice terms/);
+  let requests = 0;
+  config.frenchTerms = async () => {
+    requests++;
+    return {
+      legalForm: "SAS", shareCapitalCents: 500000, registryCity: "Paris", vatOnDebits: true,
+      customerSiren: "999999999", customerType: "business", dueAt: taxPoint, earlyPaymentDiscount: "Néant",
+      latePaymentRate: "12 %", purchaseOrder: "PO-123",
+    };
+  };
+  const doc = await issue();
+  assert.equal(doc.number, "4000000001");
+  assert.equal(doc.customer.registration, "999999999");
+  assert.equal(doc.format?.language, "fr");
+  config.format = { language: "fr-en", pageSize: "Letter" };
+  assert.deepEqual(await issue(), doc);
+  const credit = await issueCredit(config, account, "evt_credit", "in_sale", doc,
+    { source: "re_a", amount: 300, taxPoint, reason: "Remboursement" });
+  assert.equal(credit.number, "4000000002");
+  assert.deepEqual(credit.france, doc.france);
+  assert.deepEqual(credit.format, doc.format);
+  assert.equal(requests, 1);
+  const other = { ...config, seller: { ...config.seller, registration: "111111111", vatId: "FR00111111111" } };
+  await assert.rejects(issue(other, "in_other"), /Fiscal series mismatch/);
+  await assert.rejects(readDocumentPdf(other, account.id, doc.number), /Fiscal series mismatch/);
+  await assert.rejects(salesJournalCsv(other, "2026-09"), /Fiscal series mismatch/);
+});
+
+test("a standalone ledger uses its own seller, brand and series and isolates documents by account and mode", async (t) => {
+  const { config, account, notices, taxPoint, issue } = await ledger(t, 4000000001);
+  const invoice = await issue();
+  const refund = () => issueCredit(config, account, "evt_refund", "in_sale", invoice, {
+    source: "re_partial", amount: 300, taxPoint, reason: "Partial refund",
+  });
+  const credit = await refund();
+  assert.equal(invoice.number, "4000000001");
+  assert.equal(credit.number, "4000000002");
+  assert.equal(credit.original?.number, invoice.number);
+  assert.equal(credit.vat, -50);
+  assert.match(credit.lines[0].description, /Peak/);
+  assert.deepEqual(await issue(), invoice);
+  assert.deepEqual(await refund(), credit);
+  assert.deepEqual(notices, ["buyer/4000000001", "buyer/4000000002"]);
+  for (const { number } of [invoice, credit]) {
+    const bytes = await readDocumentPdf(config, account.id, number);
+    assert.ok(bytes);
+    const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
+    assert.equal(pdf.getAuthor(), config.seller.name);
+    assert.equal(pdf.getCreator(), config.brand.name);
+    assert.ok(pdf.getTitle()?.includes(number));
+  }
+  assert.equal(await fiscalInvoiceNumber(config, account.id, "in_sale"), invoice.number);
+  const history = await fiscalHistory(config, account.id);
+  assert.deepEqual(history?.items.map((item) => item.amount), [-300, 1200]);
+  const csv = await salesJournalCsv(config, "2026-09");
+  assert.match(await new Response(csv).text(), /test;invoice;4000000001;.*BG000000000.*\r\ntest;credit_note;4000000002;/);
+  const live = { ...config, test: false };
+  for (const [other, id] of [[live, account.id], [config, "another"]] as const) {
+    assert.equal(await readDocumentPdf(other, id, invoice.number), null);
+    assert.equal(await fiscalInvoiceNumber(other, id, "in_sale"), null);
+    assert.deepEqual((await fiscalHistory(other, id))?.items, []);
+  }
+  assert.doesNotMatch(await new Response(await salesJournalCsv(live, "2026-09")).text(), /400000000[12]/);
+});
+
+test("the last number remains readable and replayable without billing into the next application's series", async (t) => {
+  const { config, account, notices, taxPoint, issue } = await ledger(t, 3999999999);
+  const invoice = await issue();
+  assert.equal(invoice.number, "3999999999");
+  await assert.rejects(issue(config, "in_next"), /Fiscal series exhausted/);
+  await assert.rejects(issueCredit(config, account, "evt_refund", "in_sale", invoice, {
+    source: "re_partial", amount: 300, taxPoint, reason: "Partial refund",
+  }), /Fiscal series exhausted/);
+  await assert.rejects(issue({ ...config, firstNumber: 4000000000 }, "in_next"), /Fiscal series mismatch/);
+  assert.deepEqual(await issue(), invoice);
+  assert.deepEqual(notices, ["buyer/3999999999"]);
+  assert.ok(await readDocumentPdf(config, account.id, invoice.number));
+  assert.deepEqual((await fiscalHistory(config, account.id))?.items.map((item) => item.number), [invoice.number]);
+});
+
+test("changing the series on an existing ledger blocks new issues, replays, lookups and exports", async (t) => {
+  const { config, account, notices, issue } = await ledger(t, 3000000001);
+  const invoice = await issue();
+  for (const firstNumber of [3000000002, 4000000001]) {
+    const wrong = { ...config, firstNumber };
+    const mismatch = /Fiscal series mismatch/;
+    await assert.rejects(issue(wrong), mismatch);
+    await assert.rejects(issue(wrong, "in_next"), mismatch);
+    await assert.rejects(existingDocument(wrong, account, "in_sale", "in_sale"), mismatch);
+    await assert.rejects(fiscalHistory(wrong, account.id), mismatch);
+    await assert.rejects(fiscalInvoiceNumber(wrong, account.id, "in_sale"), mismatch);
+    await assert.rejects(readDocumentPdf(wrong, account.id, invoice.number), mismatch);
+    await assert.rejects(salesJournalCsv(wrong, "2026-09"), mismatch);
+  }
+  assert.equal((await issue(config, "in_next")).number, "3000000002");
+  assert.deepEqual(notices, ["buyer/3000000001", "buyer/3000000002"]);
+});
+
+test("switching payment providers preserves the ledger and scopes external references", async (t) => {
+  const { config, account, issue, taxPoint } = await ledger(t, 4000000001);
+  const next = { ...config, provider: "second" };
+  const first = await issue();
+  assert.equal(await fiscalInvoiceNumber(next, account.id, "in_sale"), null);
+  const second = await issue(next);
+  assert.equal(first.number, "4000000001");
+  assert.equal(second.number, "4000000002");
+  assert.equal(await fiscalInvoiceNumber(next, account.id, "in_sale"), second.number);
+  assert.deepEqual(await issue(config), first);
+  assert.ok(await readDocumentPdf(next, account.id, first.number));
+  const refund = { source: "refund", amount: 120, taxPoint, reason: "Refund" };
+  await assert.rejects(issueCredit(next, account, "refund-event", "in_sale", first, refund), /origin mismatch/);
+  const a = await issueCredit(config, account, "refund-event", "in_sale", first, refund);
+  const b = await issueCredit(next, account, "refund-event", "in_sale", second, refund);
+  assert.equal(a.original?.number, first.number);
+  assert.equal(b.original?.number, second.number);
+  const history = await fiscalHistory(next, account.id);
+  assert.deepEqual(history?.items.map((entry) => entry.provider), ["second", "first", "second", "first"]);
+  const csv = await new Response(await salesJournalCsv(next, "2026-09")).text();
+  assert.match(csv, /"first";"in_sale"/);
+  assert.match(csv, /"second";"in_sale"/);
+  await assert.rejects(issue({ ...config, provider: "" }), /Invalid fiscal provider/);
+});
+
+test("issuer-specific labels have one canonical representation and a positive counter", () => {
+  for (const invalid of ["../1", "1.2", "0", "VEL-0000", "F--1", "F-2 ", "F-12\n", "Ｆ-１", "-1", "10000000000"]) {
+    assert.equal(isInvoiceNumber("FR", invalid), false);
+    assert.equal(isInvoiceNumber("BG", invalid), false);
+  }
+  assert.equal(isInvoiceNumber("BG", "0000000000"), false);
+  assert.equal(isInvoiceNumber("BG", "VEL-000012"), false);
+  assert.equal(isInvoiceNumber("FR", "2026-12-001"), true);
+  assert.equal(invoiceSeries("FR", 1).format(1), "1");
+  const series = invoiceSeries("FR", 8, { prefix: "VEL", minDigits: 2 });
+  assert.equal(series.format(100), "VEL-100");
+  assert.equal(series.parse("VEL-09"), 9);
+  for (const alias of ["VEL-9", "VEL-009", "01", "VEL-07", "AVA-09"]) assert.equal(series.parse(alias), null);
+  assert.throws(() => invoiceSeries("BG", 1, { prefix: "F" }));
+  assert.throws(() => invoiceSeries("BG", 1, { minDigits: 9 }));
+  assert.throws(() => invoiceSeries("FR", 0));
+  assert.throws(() => invoiceSeries("FR", 1, { prefix: "BAD'" }));
+  assert.throws(() => invoiceSeries("FR", 1, { minDigits: 11 }));
+});
+
+test("Bulgarian leading zeros survive database references and PDF retrieval", async (t) => {
+  const { config, account, issue, taxPoint } = await ledger(t, 1);
+  const doc = await issue();
+  assert.equal(doc.number, "0000000001");
+  const credit = await issueCredit(config, account, "evt_credit", "in_sale", doc,
+    { source: "re_a", amount: 300, taxPoint, reason: "Refund" });
+  assert.equal(credit.number, "0000000002");
+  assert.equal(credit.original?.number, doc.number);
+  assert.ok(await readDocumentPdf(config, account.id, doc.number));
+  assert.equal(await readDocumentPdf(config, account.id, "1"), null);
+});
+
+test("French prefixes persist across issues, credits, history, delivery and VAT breakdowns", async (t) => {
+  const { config, account, amounts, issue, taxPoint, notices } = await ledger(t, 9, "FR", { prefix: "VEL", minDigits: 6 });
+  config.seller = { country: "FR", name: "Peak SAS", registration: "000000000", vatId: "FR00000000000",
+    address: "1 rue Exemple, 75001 Paris, France" };
+  amounts.customer = { ...amounts.customer, country: "FR", address: "2 rue Exemple, 69002 Lyon" };
+  amounts.lines.push(priceLine({ kind: "goods", description: "Roman", quantity: 1, unitNet: 2000, rate: 5.5 }));
+  Object.assign(amounts, invoiceTotals(amounts.lines));
+  config.frenchTerms = async () => ({
+    legalForm: "SAS", shareCapitalCents: 500000, registryCity: "Paris", vatOnDebits: true,
+    customerType: "individual", dueAt: taxPoint, earlyPaymentDiscount: "Néant",
+  });
+  const doc = await issue();
+  assert.equal(doc.number, "VEL-000009");
+  assert.equal(await fiscalInvoiceNumber(config, account.id, "in_sale"), doc.number);
+  assert.ok(await readDocumentPdf(config, account.id, doc.number));
+  assert.equal(await readDocumentPdf(config, account.id, "9"), null);
+  await assert.rejects(issue({ ...config, numbering: { prefix: "X" } }), /series mismatch/);
+  const credit = await issueCredit(config, account, "evt_credit", "in_sale", doc,
+    { source: "re_a", amount: amounts.gross, taxPoint, reason: "Retour" });
+  assert.equal(credit.number, "VEL-000010");
+  assert.deepEqual(notices, ["buyer/VEL-000009", "buyer/VEL-000010"]);
+  assert.equal((await fiscalHistory(config, account.id))?.items[0].originalNumber, doc.number);
+  assert.equal((await fiscalHistory(config, account.id, credit.number))?.items[0].number, doc.number);
+  assert.equal(await fiscalHistory(config, account.id, "VEL-10"), null);
+  const csv = await new Response(await salesJournalCsv(config, "2026-09")).text();
+  assert.match(csv, /invoice;VEL-000009;.*;20;"EUR";10,00;2,00;12,00;/);
+  assert.match(csv, /invoice;VEL-000009;.*;5,5;"EUR";20,00;1,10;21,10;/);
+  assert.match(csv, /credit_note;VEL-000010;.*"VEL-000009";.*;5,5;"EUR";-20,00;-1,10;-21,10;/);
+});

@@ -1,0 +1,114 @@
+import type { EuroRate } from "./exchange.js";
+
+export const translationLanguages = [
+  "en", "fr", "de", "es", "it", "nl", "pt", "ru", "pl", "tr", "ro", "uk", "vi", "id",
+  "ar", "hi", "ja", "ko", "zh", "bn",
+] as const;
+export type TranslationLanguage = typeof translationLanguages[number];
+export type DocumentLanguage = `bg-${TranslationLanguage}` | `fr-${Exclude<TranslationLanguage, "fr">}` | "fr";
+
+export interface DocumentFormat {
+  language: DocumentLanguage;
+  pageSize: "A4" | "Letter";
+  dateFormat: "dmy" | "iso";
+  accent: string;
+  ink?: string;
+  muted?: string;
+  rule?: string;
+  paper?: string;
+}
+
+export interface FrenchTerms {
+  legalForm: string;
+  enterpriseType?: "company" | "individual";
+  shareCapitalCents?: number;
+  registryCity?: string;
+  deliveryAddress?: string;
+  vatOnDebits: boolean;
+  customerType: "business" | "individual";
+  customerSiren?: string;
+  serviceAt?: number;
+  customerBillingAddress?: string;
+  sellerBillingAddress?: string;
+  purchaseOrder?: string;
+  dueAt: number;
+  earlyPaymentDiscount: string;
+  latePaymentRate?: string;
+}
+
+export interface FiscalParty {
+  name: string;
+  address: string;
+  country: string;
+  vatId: string | null;
+  registration: string | null;
+}
+
+export interface FiscalLine {
+  description: string;
+  kind: "goods" | "services";
+  unit?: string;
+  discountNet?: number;
+  taxBasis?: string;
+  originalLine?: number;
+  returnedQuantity?: number;
+  quantity: number;
+  start: number | null;
+  end: number | null;
+  net: number;
+  vat: number;
+  gross: number;
+  rate: number;
+}
+
+export function operationKind(lines: FiscalLine[]): "goods" | "services" | "mixed" {
+  const hasGoods = lines.some((line) => line.kind === "goods");
+  const hasServices = lines.some((line) => line.kind === "services");
+  return hasGoods && hasServices ? "mixed" : hasGoods ? "goods" : "services";
+}
+
+export function supportsCurrency(country: string, currency: string) {
+  return currency === "eur" || (country === "BG" && (currency === "usd" || currency === "gbp"));
+}
+
+export interface FiscalAmounts {
+  customer: FiscalParty;
+  currency: string;
+  taxPoint: number;
+  /** Cross-border EU consumer service. Country is the VAT jurisdiction at supply. */
+  euConsumerVat?: { scheme: "small_seller" | "oss"; country: string };
+  taxReason: "standard" | "reverse_charge" | "outside_eu" | "franchise" | "exempt" | "zero_rate";
+  taxBasis?: string;
+  mentions?: string[];
+  lines: FiscalLine[];
+  net: number;
+  vat: number;
+  gross: number;
+}
+
+export interface FiscalBrand {
+  name: string;
+  wordmark: string;
+  logoWidth?: number;
+  logoHeight?: number;
+  fonts: readonly string[];
+  scripts?: Partial<Record<TranslationLanguage, string>>;
+  footer: string;
+}
+
+export interface CreditAllocation {
+  line: number;
+  amount: number;
+  quantity?: number;
+}
+
+export interface FiscalDocument extends FiscalAmounts {
+  euro?: { rate: EuroRate; net: number; vat: number };
+  format?: DocumentFormat;
+  france?: FrenchTerms;
+  number: string;
+  issuedAt: number;
+  test: boolean;
+  seller: FiscalParty;
+  original: { number: string; issuedAt: number; reason: string; allocations?: CreditAllocation[] } | null;
+}

@@ -1,0 +1,201 @@
+import { createHash } from "node:crypto";
+import { fiscalPosition, seriesFor, verifySeries, type FiscalAccount, type Invoicing } from "./config.js";
+import { supportsCurrency, type CreditAllocation, type FiscalAmounts, type FiscalDocument } from "./model.js";
+import { loadEuroRate, toEuroMinor } from "./exchange.js";
+import { renderDocument } from "./pdf.js";
+import { documentFormat } from "./format.js";
+import { creditAmounts, type CreditedLine } from "./amounts.js";
+
+interface Issue {
+  source: string;
+  invoice: string;
+  event: string;
+  amounts: FiscalAmounts;
+}
+
+export interface Adjustment {
+  source: string;
+  amount: number;
+  taxPoint: number;
+  reason: string;
+  vat?: number;
+  allocations?: CreditAllocation[];
+}
+
+type Stored = { account_id: string; invoice_ref: string; snapshot: string };
+
+export async function existingDocument(config: Invoicing, account: FiscalAccount, source: string, invoice: string) {
+  return documentInSeries(config, account, source, invoice, await verifySeries(config));
+}
+
+async function documentInSeries(config: Invoicing, account: FiscalAccount, source: string, invoice: string, lastNumber: number) {
+  const record = await config.db.prepare(
+    "SELECT account_id,invoice_ref,snapshot FROM fiscal_documents WHERE provider=? AND source=? AND number BETWEEN ? AND ?",
+  ).bind(config.provider, source, config.firstNumber, lastNumber).first<Stored>();
+  if (!record) return null;
+  const doc = JSON.parse(record.snapshot) as FiscalDocument;
+  if (record.account_id !== account.id || record.invoice_ref !== invoice ||
+      doc.test !== config.test)
+    throw new Error("Fiscal document identity mismatch");
+  return doc;
+}
+
+function digest(pdf: Uint8Array) {
+  return createHash("sha256").update(pdf).digest("hex");
+}
+
+async function storedPdf(config: Invoicing, accountId: string, position: number) {
+  const row = await config.db.prepare(
+    "SELECT pdf,sha256 FROM fiscal_documents WHERE number=? AND account_id=? AND json_extract(snapshot,'$.test')=?",
+  ).bind(position, accountId, Number(config.test))
+    .first<{ pdf: number[] | Uint8Array; sha256: string }>();
+  if (!row) return null;
+  const pdf = new Uint8Array(row.pdf);
+  if (digest(pdf) !== row.sha256) throw new Error("Fiscal PDF integrity failure");
+  return { pdf, sha256: row.sha256 };
+}
+
+export async function readDocumentPdf(config: Invoicing, accountId: string, number: string) {
+  await verifySeries(config);
+  const position = seriesFor(config).parse(number);
+  if (position === null) return null;
+  return (await storedPdf(config, accountId, position))?.pdf ?? null;
+}
+
+async function deliver(config: Invoicing, account: FiscalAccount, doc: FiscalDocument) {
+  const number = doc.number;
+  const position = fiscalPosition(config, number);
+  if (await config.db.prepare("SELECT 1 FROM fiscal_delivery WHERE number=?").bind(position).first()) return;
+  if (config.archive) {
+    const stored = await storedPdf(config, account.id, position);
+    if (!stored) throw new Error("Missing fiscal document");
+    await config.archive.store(number, stored.pdf, stored.sha256);
+  }
+  await config.notify(account, number, doc);
+  await config.db.prepare("INSERT OR IGNORE INTO fiscal_delivery(number,completed_at) VALUES(?,unixepoch())")
+    .bind(position).run();
+}
+
+async function creditedLines(config: Invoicing, original: string, next: number) {
+  // The sequence check on insert retries this snapshot if another issue wins the race.
+  const { results } = await config.db.prepare(
+    `SELECT json_extract(item.value,'$.originalLine') AS line,
+      -sum(json_extract(item.value,'$.gross')) AS gross,
+      -sum(json_extract(item.value,'$.vat')) AS vat,
+      coalesce(-sum(json_extract(item.value,'$.discountNet')),0) AS discountNet,
+      coalesce(sum(json_extract(item.value,'$.returnedQuantity')),0) AS returnedQuantity
+     FROM fiscal_documents d, json_each(d.snapshot,'$.lines') item
+     WHERE d.original_number=? AND d.provider=? AND d.number<? GROUP BY line`,
+  ).bind(fiscalPosition(config, original), config.provider, next).all<CreditedLine>();
+  return results;
+}
+
+async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, credit?: {
+  original: FiscalDocument; adjustment: Adjustment;
+}) {
+  if (!config.test && !config.archive) throw new Error("Missing fiscal archive");
+  if (!credit && issue.amounts.lines.some((line) => line.originalLine !== undefined || line.returnedQuantity !== undefined))
+    throw new Error("Invalid invoice line reference");
+  const lastNumber = await verifySeries(config);
+  if (credit) {
+    const original = await documentInSeries(config, account, issue.invoice, issue.invoice, lastNumber);
+    if (!original || original.number !== credit.original.number || original.original)
+      throw new Error("Fiscal credit origin mismatch");
+    credit = { original, adjustment: credit.adjustment };
+  }
+  const format = credit?.original.format ?? documentFormat(config.seller.country, config.format);
+  let rate = credit?.original.euro?.rate;
+  let france = credit?.original.france;
+  if (credit && (credit.original.test !== config.test || credit.original.seller.country !== config.seller.country ||
+      credit.original.seller.registration !== config.seller.registration || seriesFor(config).parse(credit.original.number) === null)) throw new Error("Fiscal credit origin mismatch");
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const position = await config.db.prepare(
+      `SELECT (SELECT coalesce(max(number)+1,?) FROM fiscal_documents) AS next,
+        coalesce((SELECT issued_at FROM fiscal_documents ORDER BY number DESC LIMIT 1),0) AS previous,
+        coalesce(-sum(gross),0) AS credited,coalesce(-sum(vat),0) AS creditedVat
+       FROM fiscal_documents WHERE original_number=?`,
+    ).bind(config.firstNumber, credit ? fiscalPosition(config, credit.original.number) : null)
+      .first<{ next: number; previous: number; credited: number; creditedVat: number }>();
+    const prior = await documentInSeries(config, account, issue.source, issue.invoice, lastNumber);
+    if (prior) {
+      if (prior.currency !== issue.amounts.currency ||
+          prior.gross !== (credit ? -credit.adjustment.amount : issue.amounts.gross) ||
+          (credit?.adjustment.vat !== undefined && prior.vat !== -credit.adjustment.vat) ||
+          JSON.stringify(prior.original?.allocations) !== JSON.stringify(credit?.adjustment.allocations) ||
+          (prior.original?.number ?? null) !== (credit?.original.number ?? null))
+        throw new Error("Fiscal replay mismatch");
+      await deliver(config, account, prior);
+      return prior;
+    }
+    if (!position || position.next < config.firstNumber || position.next > lastNumber) throw new Error("Fiscal series exhausted");
+    const amounts = credit ? creditAmounts(credit.original, position.credited, credit.adjustment.amount,
+      credit.adjustment.taxPoint, {
+        creditedVat: position.creditedVat,
+        allocations: credit.adjustment.allocations,
+        previous: position.credited ? await creditedLines(config, credit.original.number, position.next) : [],
+      }) : issue.amounts;
+    if (credit?.adjustment.vat !== undefined && credit.adjustment.vat !== -amounts.vat)
+      throw new Error("Fiscal credit VAT mismatch");
+    if (!supportsCurrency(config.seller.country, amounts.currency))
+      throw new Error("Unsupported fiscal currency");
+    if (amounts.currency !== "eur" && !credit)
+      rate ??= await (config.loadEuroRate ?? loadEuroRate)(amounts.currency, amounts.taxPoint, config.db);
+    const converted = (amount: number, credited: number) => credited
+      ? toEuroMinor(credited, rate) - toEuroMinor(credited - amount, rate)
+      : toEuroMinor(amount, rate);
+    const euro = rate ? {
+      rate, net: converted(amounts.net, position.credited - position.creditedVat),
+      vat: converted(amounts.vat, position.creditedVat),
+    } : undefined;
+    if (config.seller.country === "FR" && !credit)
+      france ??= await config.frenchTerms?.(account, issue.invoice, amounts);
+    const customer = france?.customerSiren && !amounts.customer.registration
+      ? { ...amounts.customer, registration: france.customerSiren } : amounts.customer;
+    const doc: FiscalDocument = {
+      ...amounts, customer, format, ...(france ? { france } : {}), number: seriesFor(config).format(position.next),
+      ...(euro ? { euro } : {}),
+      issuedAt: Math.max(Math.floor(Date.now() / 1000), position.previous),
+      test: config.test, seller: credit?.original.seller ?? config.seller,
+      original: credit ? {
+        number: credit.original.number, issuedAt: credit.original.issuedAt, reason: credit.adjustment.reason,
+        ...(credit.adjustment.allocations ? { allocations: credit.adjustment.allocations } : {}),
+      } : null,
+    };
+    const pdf = await renderDocument(doc, config.brand);
+    if (pdf.byteLength > 1500000) throw new Error("Fiscal PDF too large");
+    const result = await config.db.prepare(
+      `INSERT INTO fiscal_documents(number,account_id,provider,source,invoice_ref,event_ref,original_number,
+        issued_at,tax_point,currency,net,vat,gross,snapshot,pdf,sha256)
+       SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16
+       WHERE ?1 BETWEEN ?17 AND ?18 AND ?17=(SELECT coalesce(min(number),?17) FROM fiscal_documents)
+         AND NOT EXISTS(SELECT 1 FROM fiscal_documents WHERE number=?17 AND (
+           json_extract(snapshot,'$.seller.country') IS NOT json_extract(?14,'$.seller.country') OR
+           json_extract(snapshot,'$.seller.registration') IS NOT json_extract(?14,'$.seller.registration')))
+         AND ?1=(SELECT coalesce(max(number)+1,?17) FROM fiscal_documents)
+         AND NOT EXISTS(SELECT 1 FROM fiscal_documents WHERE provider=?3 AND source=?4)`,
+    ).bind(position.next, account.id, config.provider, issue.source, issue.invoice, issue.event,
+      doc.original ? fiscalPosition(config, doc.original.number) : null, doc.issuedAt, doc.taxPoint,
+      doc.currency, doc.net, doc.vat, doc.gross, JSON.stringify(doc), pdf, digest(pdf), config.firstNumber, lastNumber).run();
+    if (result.meta.changes) {
+      await deliver(config, account, doc);
+      return doc;
+    }
+  }
+  throw new Error("Concurrent fiscal issuance");
+}
+
+export function issueInvoice(config: Invoicing, account: FiscalAccount, event: string, invoice: string, amounts: FiscalAmounts) {
+  return persist(config, account, { event, source: invoice, invoice, amounts });
+}
+
+export async function issueCredit(config: Invoicing, account: FiscalAccount, event: string, invoice: string,
+  original: FiscalDocument, adjustment: Adjustment) {
+  if (adjustment.allocations !== undefined &&
+      (!Array.isArray(adjustment.allocations) || adjustment.allocations.some((entry) => !entry)))
+    throw new Error("Invalid fiscal credit allocations");
+  const allocations = adjustment.allocations?.map(({ line, amount, quantity }) => ({
+    line, amount, ...(quantity === undefined ? {} : { quantity }),
+  })).sort((a, b) => a.line - b.line);
+  return persist(config, account, { event, invoice, source: adjustment.source, amounts: original },
+    { original, adjustment: { ...adjustment, allocations } });
+}
