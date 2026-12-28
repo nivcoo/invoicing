@@ -11,7 +11,7 @@ import { subscriptionAmounts } from "../src/stripe/amounts.js";
 import { documentTaxes } from "../src/tax.js";
 
 const start = 1800000000;
-const account = { id: "buyer", owner_user_id: "owner", stripe_customer: "cus_example" };
+const account = { id: "buyer", stripe_customer: "cus_example" };
 const oss = { ossFrom: start };
 
 function invoice(country = "DE", vat = 100, reason = "standard_rated") {

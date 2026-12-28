@@ -1,6 +1,6 @@
 # @nivcoo/invoicing
 
-Le module émet des factures et des avoirs pour les ventes de biens, de services ou les deux. Il conserve les PDF et les données de chaque pièce dans un registre SQL et fournit un journal mensuel CSV.
+Le module émet des factures et des avoirs pour les ventes de biens, de services ou les deux. Il conserve les PDF et les données de chaque pièce dans un registre SQL et fournit un journal mensuel CSV. Utiliser l’[API JavaScript](#émettre-une-facture-et-un-avoir-sans-stripe) ou la [commande JSON](#ligne-de-commande-et-laravel) depuis PHP, Laravel ou tout autre langage capable de lancer un processus.
 
 Les deux profils acceptent l’euro. Un émetteur bulgare peut aussi facturer en dollars américains ou en livres sterling avec un seul taux de TVA par pièce. Utiliser `eur`, `usd` ou `gbp` et saisir les montants dans la devise facturée. Pour une vente en devise étrangère, le registre fige le cours de référence de la BCE à l’exigibilité et les montants HT et TVA en euros. Un avoir reprend le cours de la facture initiale. En cas d’indisponibilité du cours, l’émission s’interrompt avant la numérotation.
 
@@ -18,9 +18,103 @@ npm install @nivcoo/invoicing
 
 ## Registre et archive
 
-**Une série, un seul registre.** Valider la série avec la comptabilité et centraliser l’émission des produits qui la partagent. Séparer les bases et les archives de test et de production.
+**Une série, un seul registre.** Réserver une base et une archive privées à chaque combinaison entreprise, série et environnement. Valider la série avec la comptabilité et centraliser l’émission des produits qui la partagent. Dans une application multi-entreprises, choisir la connexion, le vendeur, le logo et l’archive côté serveur. Les identifiants client, de vente et d’avoir doivent rester distincts entre produits partageant un registre.
 
-Appliquer `await invoiceSchema(firstNumber, country, numbering)` une seule fois sur une base neuve. Le pays est celui de l’émetteur. Conserver les mêmes valeurs dans la configuration. Les déclencheurs SQL protègent la chronologie, la continuité et la référence à la pièce d’origine. Ils interdisent de modifier ou de supprimer les documents émis. Les avoirs et les factures se suivent dans la même série.
+Initialiser une seule fois sur une base neuve. La commande `init` et les fonctions `initializeSqlite` et `initializeMysql` fixent l’immatriculation et le pays de l’émetteur, le mode de test et la série. Les déclencheurs SQL protègent la chronologie, la continuité et la référence à la pièce d’origine. Ils interdisent de modifier ou de supprimer les documents émis. Les avoirs et les factures se suivent dans la même série. Conserver les bases SQLite et D1 existantes sans réappliquer le schéma.
+
+### MySQL et MariaDB
+
+Installer le pilote uniquement pour ces moteurs. Les tests d’intégration couvrent MySQL 8.4 et MariaDB 10.11 avec InnoDB, `utf8mb4` et `JSON_TABLE`.
+
+```sh
+npm install @nivcoo/invoicing mysql2@^3.27.0
+```
+
+Pour une application Node, reprendre `config` dans l’exemple plus bas en remplaçant `db` par `mysqlDatabase(pool)`. Le code suivant initialise le registre au déploiement. Utiliser le même pool pour les opérations de l’application et le fermer à l’arrêt.
+
+```ts
+import { createPool } from "mysql2/promise";
+import { initializeMysql, mysqlDatabase } from "@nivcoo/invoicing/mysql";
+
+const pool = createPool({ uri: process.env.INVOICING_DATABASE_URL!, timezone: "Z" });
+const db = mysqlDatabase(pool);
+await initializeMysql(pool, config);
+```
+
+Pour le rapprochement de l’adaptateur Stripe, fournir `{ stripe: true }` en troisième argument. Prévoir les droits de création de tables, de clés étrangères et de déclencheurs pour l’installation. Le DDL MySQL valide implicitement ses opérations. Une erreur pendant l’installation nécessite de contrôler le schéma avant toute émission. La ligne de série est créée en dernier. Garder les droits d’administration hors du processus de facturation courant.
+
+## Ligne de commande et Laravel
+
+Utiliser Node 26 à l’exécution et installer le paquet dans les dépendances de production. La commande `invoicing` reçoit un objet JSON sur l’entrée standard. Elle écrit un résultat JSON sur la sortie standard ou un objet `{"error":"…"}` sur la sortie d’erreur avec un code de sortie non nul.
+
+Définir `INVOICING_DATABASE_URL` dans l’environnement du processus. Donner un chemin SQLite privé, une URL `file:` ou une URL `mysql://utilisateur:mot-de-passe@hote:3306/base` pour les deux serveurs SQL. Encoder les caractères spéciaux des identifiants dans l’URL, sans paramètres ni fragment. Pour une connexion distante, activer `INVOICING_MYSQL_TLS=true` avec un certificat reconnu.
+
+Enregistrer cette vente de test dans `vente.json`. Le champ `config` est commun à toutes les commandes. En production, renseigner `config.test` à `false` et fournir le chemin absolu d’une archive privée durable dans `config.archive`. Le SVG doit venir de la configuration de confiance.
+
+```json
+{
+  "config": {
+    "test": true, "provider": "boutique", "firstNumber": 1, "language": "fr",
+    "seller": {
+      "name": "Exemple Ltd", "address": "1 Test St, Sofia", "country": "BG",
+      "registration": "000000000", "vatId": "BG000000000"
+    },
+    "brand": {
+      "name": "Exemple", "footer": "exemple.test",
+      "svg": "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'><circle cx='16' cy='16' r='15'/></svg>"
+    }
+  },
+  "accountId": "client-42", "invoiceRef": "commande-42", "eventRef": "paiement-7",
+  "taxPoint": 1782864000, "currency": "eur", "taxReason": "standard", "status": "paid",
+  "customer": { "name": "Client Exemple", "address": "2 Test St, Sofia", "country": "BG" },
+  "lines": [
+    { "kind": "services", "description": "Hébergement", "quantity": 1, "unitGross": 1200, "rate": 20 }
+  ],
+  "totals": { "net": 1000, "vat": 200, "gross": 1200 }
+}
+```
+
+```sh
+export INVOICING_DATABASE_URL="$PWD/test.sqlite"
+./node_modules/.bin/invoicing init < vente.json
+./node_modules/.bin/invoicing invoice < vente.json
+./node_modules/.bin/invoicing pdf < vente.json
+```
+
+| Commande | Données en plus de `config` | Résultat |
+| --- | --- | --- |
+| `init` | Aucune, à exécuter une fois | `{ok: true}` |
+| `invoice` | Voir la vente ci-dessus. `totals` contrôle les montants attendus. Omettre `status` pour une facture ouverte. Pour la France, ajouter `france` avec les [mentions françaises](#mentions-françaises). | Document numéroté |
+| `credit` | `accountId`, `invoiceRef` de la facture, `eventRef`, `source`, `taxPoint`, `amount` TTC positif, `reason` et éventuellement `vat` et `allocations` | Avoir lié à la facture |
+| `settle` | `accountId`, `invoiceRef`, `status` parmi `paid`, `void` ou `uncollectible` | `{ok: true}` |
+| `history` | `accountId`, éventuellement `cursor` ou `limit` (1 à 100) et `offset` | `items`, `next` et, avec pagination explicite, `total` et `limit` |
+| `pdf` | `accountId` et soit `number` de la pièce, soit `invoiceRef` de la vente | `{base64}` |
+| `journal`, `vat` | `month` comme `2026-09` ou `quarter` comme `2026-Q3` respectivement | `{csv}` |
+| `collect-rates` | Aucune | `{ok: true}` |
+
+### Exemple Laravel
+
+Appeler la commande depuis un job exécuté après validation de la transaction métier. Définir les clés `invoicing.database_url` et `invoicing.mysql_tls` dans la configuration Laravel. Utiliser un tableau d’arguments et transmettre les données par le flux d’entrée.
+
+```php
+use Illuminate\Support\Facades\Process;
+
+$result = Process::path(base_path())
+    ->env([
+        'INVOICING_DATABASE_URL' => config('invoicing.database_url'),
+        'INVOICING_MYSQL_TLS' => config('invoicing.mysql_tls') ? 'true' : 'false',
+    ])
+    ->input(json_encode($payload, JSON_THROW_ON_ERROR))
+    ->timeout(60)
+    ->run(['node', base_path('node_modules/@nivcoo/invoicing/dist/cli.js'), 'invoice'])
+    ->throw();
+
+$document = json_decode($result->output(), true, flags: JSON_THROW_ON_ERROR);
+```
+
+Avec Cashier ou un autre système de paiement, conserver les achats, les abonnements et la vérification des événements dans l’application. Émettre une pièce par vente avec une référence stable, y compris pour un achat invité ou un paiement réparti entre solde et carte. Attribuer une référence distincte à chaque renouvellement et renseigner `start` et `end` sur ses lignes. Une remise et l’utilisation d’un moyen de paiement ont des effets différents sur les lignes. Utiliser les totaux de vente vérifiés par l’application.
+
+En cas d’échec après numérotation, rejouer la même requête pour terminer l’archivage ou l’enregistrement du paiement. Dédupliquer les notifications avec l’entreprise, la série et le numéro renvoyé. Un remboursement donne lieu à un avoir avec une `source` stable, même si plusieurs événements signalent l’opération. Lors d’une reprise, définir une date de bascule et un seul émetteur pour chaque vente. Conserver l’accès aux pièces antérieures.
 
 ### Numérotation selon le pays
 
@@ -46,17 +140,15 @@ Enregistrer cet exemple dans `exemple.mts`. Avec Node 26, lancer `node exemple.m
 ```ts
 import { DatabaseSync } from "node:sqlite";
 import {
-  documentFormat, invoiceTotals, issueCredit, issueInvoice, languageFor, priceLine,
+  documentFormat, invoiceTotals, issueCredit, issueInvoice, languageFor, priceLine, settleInvoice,
   type Invoicing,
 } from "@nivcoo/invoicing";
 import { pdfAssets } from "@nivcoo/invoicing/assets";
 import { filesystemArchive } from "@nivcoo/invoicing/filesystem";
-import { invoiceSchema } from "@nivcoo/invoicing/schema";
-import { sqliteDatabase } from "@nivcoo/invoicing/sqlite";
+import { initializeSqlite, sqliteDatabase } from "@nivcoo/invoicing/sqlite";
 
 const firstNumber = 3000000001;
 const sqlite = new DatabaseSync("test.sqlite");
-if (process.argv.includes("--init")) sqlite.exec(await invoiceSchema(firstNumber));
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="15"/></svg>';
 const assets = await pdfAssets(svg, ["fr", "en"]);
 const config: Invoicing = {
@@ -73,7 +165,8 @@ const config: Invoicing = {
   },
 };
 
-const account = { id: "client-42", owner_user_id: "utilisateur-7" };
+if (process.argv.includes("--init")) await initializeSqlite(sqlite, config);
+const account = { id: "client-42" };
 const taxPoint = Date.parse("2026-03-10T12:00:00Z") / 1000;
 const lines = [
   priceLine({
@@ -91,6 +184,7 @@ const invoice = await issueInvoice(config, account, "vente-42", "commande-42", {
     registration: null, vatId: null,
   },
 });
+await settleInvoice(config, account.id, "commande-42", "paid");
 const credit = await issueCredit(config, account, "retour-7", "commande-42", invoice, {
   source: "avoir-7", reason: "Retour d’un carnet", taxPoint: taxPoint + 86400,
   amount: 1080, allocations: [{ line: 0, quantity: 1, amount: 1080 }],
@@ -126,7 +220,7 @@ Le registre écrit la pièce avant de l’archiver et d’appeler `notify(accoun
 
 ### Cloudflare D1 et R2
 
-Passer directement D1 à `db` et appliquer le SQL via une migration. Préparer les ressources PDF à la compilation avec `buildPdfAssets(svg, target, languages)` depuis `@nivcoo/invoicing/assets`. Garder les imports disque et SQLite hors du Worker.
+Passer directement D1 à `db` et appliquer `await invoiceSchema(firstNumber, country, numbering)` depuis `@nivcoo/invoicing/schema` via une migration. La première pièce fixe le vendeur et le mode de la série. Préparer les ressources PDF à la compilation avec `buildPdfAssets(svg, target, languages)` depuis `@nivcoo/invoicing/assets`. Garder les imports disque et SQLite hors du Worker.
 
 Pour R2, implémenter `FiscalArchive.store(number, pdf, sha256)` avec un `put` conditionnel (`onlyIf: { etagDoesNotMatch: "*" }`). Si la clé existe, relire les octets, vérifier leur SHA-256 et lever une erreur en cas de conflit. Protéger les copies des suppressions automatiques.
 

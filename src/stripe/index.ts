@@ -1,5 +1,6 @@
 import type Stripe from "stripe";
-import { fiscalPosition, type Invoicing, type FiscalAccount } from "../config.js";
+import type { Invoicing, FiscalAccount } from "../config.js";
+import { recordSettlement } from "../history.js";
 import { documentFormat } from "../format.js";
 import { creditReason } from "../locales/services.js";
 import { existingDocument, issueCredit, issueInvoice } from "../ledger.js";
@@ -59,7 +60,7 @@ export async function fiscalInvoice(config: StripeInvoicing, stripe: Stripe, acc
       prior.net !== invoice.total_excluding_tax))
     throw new Error("Finalized Stripe invoice changed");
   if (invoice.status === "void" || invoice.status === "uncollectible") {
-    if (prior) await settle(config, prior.number, invoice.status);
+    if (prior) await recordSettlement(config, prior.number, invoice.status === "void" ? "void" : "uncollectible");
     return null;
   }
   if (!prior && invoice.status === "open" && invoice.billing_reason !== "subscription_cycle") return null;
@@ -81,16 +82,8 @@ export async function fiscalInvoice(config: StripeInvoicing, stripe: Stripe, acc
     await verifyReverseCharge(stripe, invoice, amounts);
   }
   const doc = await issueInvoice(config, account, event, invoice.id, amounts);
-  if (invoice.status === "paid") await settle(config, doc.number, "paid");
+  if (invoice.status === "paid") await recordSettlement(config, doc.number, "paid");
   return doc;
-}
-
-async function settle(config: Invoicing, number: string, status: string) {
-  await config.db.prepare(
-    `INSERT INTO fiscal_settlements(number,status) VALUES(?,?)
-     ON CONFLICT(number) DO UPDATE SET status=excluded.status
-     WHERE fiscal_settlements.status='uncollectible' AND excluded.status<>'uncollectible'`,
-  ).bind(fiscalPosition(config, number), status).run();
 }
 
 async function adjustRefund(config: StripeInvoicing, stripe: Stripe, account: StripeFiscalAccount, event: string,

@@ -5,52 +5,80 @@ import type { DocumentFormat, FiscalAmounts, FiscalBrand, FiscalDocument, Fiscal
 
 export interface FiscalAccount {
   id: string;
-  owner_user_id: string;
 }
 
 export interface FiscalArchive {
   store(number: string, pdf: Uint8Array, sha256: string): Promise<void>;
 }
 
-export interface Invoicing {
-  db: InvoiceDatabase;
-  provider: string;
-  archive: FiscalArchive | null;
+export interface FiscalSeries {
   test: boolean;
   firstNumber: number;
   numbering?: InvoiceNumbering;
   seller: FiscalParty;
-  brand: FiscalBrand;
-  format?: Partial<DocumentFormat>;
-  loadEuroRate?: typeof loadEuroRate;
-  loadQuarterRate?: typeof loadQuarterRate;
-  frenchTerms?(account: FiscalAccount, invoice: string, amounts: FiscalAmounts): Promise<FrenchTerms>;
-  notify(account: FiscalAccount, number: string, document: Readonly<FiscalDocument>): Promise<void>;
 }
 
-export function seriesFor({ firstNumber, seller, numbering }: Invoicing) {
+export interface FiscalLedger extends FiscalSeries {
+  db: InvoiceDatabase;
+  provider: string;
+  loadEuroRate?: typeof loadEuroRate;
+  loadQuarterRate?: typeof loadQuarterRate;
+}
+
+export interface Invoicing extends FiscalLedger {
+  archive: FiscalArchive | null;
+  brand: FiscalBrand;
+  format?: Partial<DocumentFormat>;
+  frenchTerms?(account: FiscalAccount, invoice: string, amounts: FiscalAmounts): Promise<FrenchTerms>;
+  notify?(account: FiscalAccount, number: string, document: Readonly<FiscalDocument>): Promise<void>;
+}
+
+export function seriesFor({ firstNumber, seller, numbering }: FiscalSeries) {
   return invoiceSeries(seller.country, firstNumber, numbering);
 }
 
-export function fiscalPosition(config: Invoicing, number: string) {
+export function seriesIdentity(config: FiscalSeries) {
+  const { seller, test, firstNumber } = config;
+  if (typeof seller.registration !== "string" || !seller.registration.trim() || typeof test !== "boolean")
+    throw new Error("Invalid fiscal issuer");
+  const { lastNumber, format } = seriesFor(config);
+  return [firstNumber, lastNumber, format(firstNumber), seller.country, seller.registration, Number(test)];
+}
+
+export function fiscalPosition(config: FiscalLedger, number: string) {
   const position = seriesFor(config).parse(number);
   if (position === null) throw new Error("Fiscal series mismatch");
   return position;
 }
 
-export async function verifySeries(config: Invoicing) {
+export async function verifySeries(config: FiscalLedger, writing = false) {
   const { db, firstNumber, seller, provider } = config;
   if (typeof provider !== "string" || !/^[a-z][a-z0-9_-]{0,62}$/.test(provider))
     throw new Error("Invalid fiscal provider");
   const { lastNumber, format } = seriesFor(config);
-  const valid = await db.prepare(
-    `SELECT coalesce((SELECT min(number) FROM fiscal_documents),?1)=?1
-        AND coalesce((SELECT max(number) FROM fiscal_documents),?1)<=?2
+  if (db.dialect === "mysql") {
+    const row = await db.prepare(
+      "SELECT first_number,limit_number,first_label,seller_country,seller_registration,test_mode FROM fiscal_series WHERE id=1",
+    ).bind().first<{
+      first_number: number; limit_number: number; first_label: string;
+      seller_country: string; seller_registration: string; test_mode: number;
+    }>();
+    if (!row || row.first_number !== firstNumber || row.limit_number !== lastNumber || row.first_label !== format(firstNumber) ||
+        row.seller_country !== seller.country || row.seller_registration !== seller.registration ||
+        (writing && row.test_mode !== Number(config.test)))
+      throw new Error("Fiscal series mismatch");
+    return lastNumber;
+  }
+  const row = await db.prepare(
+    `SELECT coalesce((SELECT max(number) FROM fiscal_documents),0) AS through,
+        coalesce((SELECT min(number) FROM fiscal_documents),?1)=?1
         AND NOT EXISTS (SELECT 1 FROM fiscal_documents WHERE number=?1
-          AND (json_extract(snapshot,'$.seller.country') IS NOT ?3
-            OR json_extract(snapshot,'$.seller.registration') IS NOT ?4
-            OR json_extract(snapshot,'$.number') IS NOT ?5)) AS valid`,
-  ).bind(firstNumber, lastNumber, seller.country, seller.registration, format(firstNumber)).first<number>("valid");
-  if (valid !== 1) throw new Error("Fiscal series mismatch");
-  return lastNumber;
+          AND (json_extract(snapshot,'$.seller.country') IS NOT ?2
+            OR json_extract(snapshot,'$.seller.registration') IS NOT ?3
+            OR json_extract(snapshot,'$.number') IS NOT ?4
+            OR (?5 IS NOT NULL AND json_extract(snapshot,'$.test') IS NOT ?5))) AS valid`,
+  ).bind(firstNumber, seller.country, seller.registration, format(firstNumber),
+    writing ? Number(config.test) : null).first<{ valid: number; through: number }>();
+  if (!row || row.valid !== 1 || row.through > lastNumber) throw new Error("Fiscal series mismatch");
+  return writing ? lastNumber : row.through;
 }

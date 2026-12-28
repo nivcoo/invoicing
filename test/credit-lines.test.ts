@@ -30,7 +30,7 @@ async function ledger(t: TestContext, amounts = mixed) {
     seller: { name: "Example", country: "BG", address: "1 Test St, Sofia", vatId: "BG000000000", registration: "000000000" },
     async notify() {},
   };
-  const account = { id: "buyer", owner_user_id: "owner" };
+  const account = { id: "buyer" };
   const doc = await issueInvoice(config, account, "sale", "order", amounts);
   const credit = (source: string, amount: number, allocations?: Adjustment["allocations"]) =>
     issueCredit(config, account, source, "order", doc, { source, amount, taxPoint, reason: "Correction", allocations });

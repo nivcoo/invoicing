@@ -1,7 +1,8 @@
-import { verifySeries, type Invoicing } from "./config.js";
+import { verifySeries, type FiscalLedger } from "./config.js";
 import { loadQuarterRate, toEuroMinor, validateEuroRate, type EuroRate } from "./exchange.js";
 import type { FiscalDocument } from "./model.js";
 import { invoiceTotals } from "./pricing.js";
+import { testFlag } from "./database.js";
 
 const columns = [
   "environment", "type", "number", "issue_date", "tax_point", "original_number", "original_date",
@@ -62,7 +63,7 @@ function row(entry: JournalEntry, date: Intl.DateTimeFormat) {
   }).join("");
 }
 
-export async function salesJournalCsv(config: Invoicing, month: string) {
+export async function salesJournalCsv(config: FiscalLedger, month: string) {
   const match = /^([2-9]\d{3})-(0[1-9]|1[0-2])$/.exec(month);
   if (!match) return null;
   const timeZone = config.seller.country === "FR" ? "Europe/Paris" : "Europe/Sofia";
@@ -85,7 +86,7 @@ interface Summary {
   vat: number;
 }
 
-export async function salesJournal(config: Invoicing, start: number, end: number) {
+export async function salesJournal(config: FiscalLedger, start: number, end: number) {
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= end)
     throw new Error("Invalid sales journal range");
   const test = Number(config.test);
@@ -93,19 +94,19 @@ export async function salesJournal(config: Invoicing, start: number, end: number
   const summary = await config.db.prepare(
     `WITH entries AS (
       SELECT d.number,d.original_number,s.status,
-        CASE WHEN d.currency='eur' THEN d.net ELSE d.snapshot->>'$.euro.net' END AS net,
-        CASE WHEN d.currency='eur' THEN d.vat ELSE d.snapshot->>'$.euro.vat' END AS vat
+        CASE WHEN d.currency='eur' THEN d.net ELSE CAST(json_extract(d.snapshot,'$.euro.net') AS SIGNED) END AS net,
+        CASE WHEN d.currency='eur' THEN d.vat ELSE CAST(json_extract(d.snapshot,'$.euro.vat') AS SIGNED) END AS vat
       FROM fiscal_documents d LEFT JOIN fiscal_settlements s ON s.number=d.number
-      WHERE d.issued_at>=?1 AND d.issued_at<?2 AND json_extract(d.snapshot,'$.test')=?3 AND d.number BETWEEN ?4 AND ?5
+      WHERE d.issued_at>=? AND d.issued_at<? AND ${testFlag(config.db, "d.")}=? AND d.number BETWEEN ? AND ?
     )
     SELECT coalesce(min(number),0) AS first,coalesce(max(number),0) AS last,
       coalesce((SELECT max(number) FROM fiscal_documents),0) AS through,
-      count(*) FILTER(WHERE original_number IS NULL) AS invoices,count(original_number) AS credits,
-      count(*) FILTER(WHERE status='void') AS voids,
-      count(*) FILTER(WHERE original_number IS NULL AND status IS NULL) AS open,
-      count(*) FILTER(WHERE original_number IS NULL AND status='uncollectible') AS uncollectible,
-      coalesce(sum(net) FILTER(WHERE status IS NOT 'void'),0) AS net,
-      coalesce(sum(vat) FILTER(WHERE status IS NOT 'void'),0) AS vat
+      count(*)-count(original_number) AS invoices,count(original_number) AS credits,
+      count(CASE WHEN status='void' THEN 1 END) AS voids,
+      count(CASE WHEN original_number IS NULL AND status IS NULL THEN 1 END) AS open,
+      count(CASE WHEN original_number IS NULL AND status='uncollectible' THEN 1 END) AS uncollectible,
+      coalesce(sum(CASE WHEN status='void' THEN 0 ELSE net END),0) AS net,
+      coalesce(sum(CASE WHEN status='void' THEN 0 ELSE vat END),0) AS vat
     FROM entries`,
   ).bind(start, end, test, config.firstNumber, lastNumber).first<Summary>();
   if (!summary || !Object.values(summary).every(Number.isSafeInteger) || !Number.isSafeInteger(summary.net + summary.vat))
@@ -122,7 +123,7 @@ export async function salesJournal(config: Invoicing, start: number, end: number
         `SELECT d.number,d.snapshot,d.provider,d.invoice_ref,d.source,d.event_ref,d.sha256,s.status
          FROM fiscal_documents d LEFT JOIN fiscal_settlements s ON s.number=d.number
          WHERE d.number>? AND d.number<=? AND d.issued_at>=? AND d.issued_at<?
-           AND json_extract(d.snapshot,'$.test')=? ORDER BY d.number LIMIT 100`,
+           AND ${testFlag(config.db, "d.")}=? ORDER BY d.number LIMIT 100`,
       ).bind(cursor, last, start, end, test).all<Entry>();
       const next = results.at(-1);
       if (!next) throw new Error("Incomplete sales journal");
@@ -180,7 +181,7 @@ function quarterEnd(period: string) {
   return new Date(Date.UTC(year, quarter * 3, 0)).toISOString().slice(0, 10);
 }
 
-export async function euVatQuarterCsv(config: Invoicing, quarter: string, through?: number) {
+export async function euVatQuarterCsv(config: FiscalLedger, quarter: string, through?: number) {
   if (typeof quarter !== "string") return null;
   const match = /^([2-9]\d{3})-Q([1-4])$/.exec(quarter);
   if (!match) return null;
@@ -191,41 +192,54 @@ export async function euVatQuarterCsv(config: Invoicing, quarter: string, throug
   const start = monthStart(year, month, hour);
   const end = monthStart(year, month + 3, hour);
   const last = Math.min(await verifySeries(config), through ?? Number.MAX_SAFE_INTEGER);
+  const { db } = config;
+  const mysql = db.dialect === "mysql";
+  const saleField = (path: string) => {
+    const field = `json_extract(sale.snapshot,'$.${path}')`;
+    return mysql ? `json_unquote(${field})` : field;
+  };
+  const scheme = saleField("euConsumerVat.scheme");
+  const lines = mysql
+    ? `CAST(item.rate AS CHAR) AS rate,item.net,item.vat,item.gross
+       FROM movements JOIN JSON_TABLE(json_extract(movements.snapshot,'$.lines'),'$[*]' COLUMNS(
+         rate DECIMAL(5,2) PATH '$.rate',net BIGINT PATH '$.net',vat BIGINT PATH '$.vat',gross BIGINT PATH '$.gross'
+       )) item ON TRUE`
+    : `CAST(json_extract(item.value,'$.rate') AS CHAR) AS rate,
+       json_extract(item.value,'$.net') AS net, json_extract(item.value,'$.vat') AS vat,
+       json_extract(item.value,'$.gross') AS gross
+       FROM movements JOIN json_each(snapshot,'$.lines') item`;
 
   // Each movement contributes its own signed lines exactly once. The original sale fixes
   // the tax jurisdiction even if the seller switched schemes before issuing a credit.
   const { results } = await config.db.prepare(
     `WITH movements AS (
      SELECT CASE WHEN d.original_number IS NOT NULL THEN sale.tax_point END AS original_point,
-       json_extract(sale.snapshot,'$.euConsumerVat.scheme') AS scheme,
-       json_extract(sale.snapshot,'$.customer.country') AS customer_country,
-       json_extract(sale.snapshot,'$.euConsumerVat.country') AS vat_country,
-       d.currency, d.snapshot, d.tax_point<?1 AS prior
+       ${scheme} AS scheme,
+       ${saleField("customer.country")} AS customer_country,
+       ${saleField("euConsumerVat.country")} AS vat_country,
+       d.currency, d.snapshot, d.tax_point<? AS prior
      FROM fiscal_documents d
      JOIN fiscal_documents sale ON sale.number=coalesce(d.original_number,d.number)
-     WHERE ((d.tax_point>=?1 AND d.tax_point<?2) OR (d.original_number IS NOT NULL AND d.tax_point<?1
-         AND d.currency<>'eur' AND json_extract(sale.snapshot,'$.euConsumerVat.scheme')='oss'))
-       AND d.number BETWEEN ?3 AND ?4
-       AND json_extract(d.snapshot,'$.test')=?5 AND json_extract(sale.snapshot,'$.test')=?5
-       AND json_extract(sale.snapshot,'$.euConsumerVat.scheme') IN ('small_seller','oss')
+     WHERE ((d.tax_point>=? AND d.tax_point<?) OR (d.original_number IS NOT NULL AND d.tax_point<?
+         AND d.currency<>'eur' AND ${scheme}='oss'))
+       AND d.number BETWEEN ? AND ?
+       AND ${testFlag(db, "d.")}=? AND ${testFlag(db, "sale.")}=?
+       AND ${scheme} IN ('small_seller','oss')
        AND NOT EXISTS (SELECT 1 FROM fiscal_settlements WHERE number IN (sale.number,d.number) AND status='void')
     ), items AS (
-     SELECT original_point,scheme,customer_country,vat_country,currency,prior,
-       CAST(json_extract(item.value,'$.rate') AS TEXT) AS rate,
-       json_extract(item.value,'$.net') AS net, json_extract(item.value,'$.vat') AS vat,
-       json_extract(item.value,'$.gross') AS gross
-     FROM movements JOIN json_each(snapshot,'$.lines') item WHERE currency='eur' OR scheme='oss'
+     SELECT original_point,scheme,customer_country,vat_country,currency,prior,${lines}
+     WHERE currency='eur' OR scheme='oss'
      UNION ALL
      SELECT original_point,scheme,customer_country,vat_country,'eur',prior,
-       CAST(json_extract(snapshot,'$.lines[0].rate') AS TEXT),
-       json_extract(snapshot,'$.euro.net'), json_extract(snapshot,'$.euro.vat'),
-       json_extract(snapshot,'$.euro.net')+json_extract(snapshot,'$.euro.vat')
+       CAST(json_extract(snapshot,'$.lines[0].rate') AS CHAR),
+       CAST(json_extract(snapshot,'$.euro.net') AS SIGNED), CAST(json_extract(snapshot,'$.euro.vat') AS SIGNED),
+       CAST(json_extract(snapshot,'$.euro.net') AS SIGNED)+CAST(json_extract(snapshot,'$.euro.vat') AS SIGNED)
      FROM movements WHERE currency<>'eur' AND scheme='small_seller'
     )
      SELECT original_point,scheme,customer_country,vat_country,currency,rate,prior,
        sum(net) AS net,sum(vat) AS vat,sum(gross) AS gross
      FROM items GROUP BY original_point,scheme,customer_country,vat_country,currency,rate,prior`,
-  ).bind(start, end, config.firstNumber, last, Number(config.test)).all<QuarterGroup>();
+  ).bind(start, start, end, start, config.firstNumber, last, Number(config.test), Number(config.test)).all<QuarterGroup>();
 
   // SQLite has no IANA time zones. Merge corrections by the original Sofia quarter.
   const calendar = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit" });

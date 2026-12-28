@@ -60,22 +60,27 @@ export async function reconcileFiscalPage(
     "SELECT * FROM stripe_fiscal_scans WHERE due<=? AND since<=? ORDER BY due,stream LIMIT 1",
   ).bind(now, now - 300).first<Scan>();
   if (!due) return;
-  await verifySeries(config);
+  await verifySeries(config, true);
   const through = due.until_at ?? now - 300;
   const stripe = client();
   const { candidates, cursor } = await readPage(stripe, due, through);
+  const mysql = config.db.dialect === "mysql";
   if (candidates.length) {
+    const ids = mysql
+      ? "SELECT ordinal-1 AS idx,value FROM JSON_TABLE(?, '$[*]' COLUMNS(ordinal FOR ORDINALITY, value VARCHAR(512) PATH '$')) ids"
+      : "SELECT key AS idx,value FROM json_each(?)";
     const pending = await config.db.prepare(
-      `SELECT key FROM json_each(?)
+      `SELECT idx FROM (${ids}) candidates
         WHERE NOT EXISTS(SELECT 1 FROM fiscal_documents d JOIN fiscal_delivery f ON d.number=f.number
-          WHERE d.provider=? AND d.source=value AND (d.original_number IS NOT NULL OR
+          WHERE d.provider=? AND d.source=candidates.value AND (d.original_number IS NOT NULL OR
             EXISTS(SELECT 1 FROM fiscal_settlements s WHERE s.number=d.number)))
-        ORDER BY key DESC`,
-    ).bind(JSON.stringify(candidates.map((item) => item.id)), config.provider).all<{ key: number }>();
-    if (pending.results.length) await enqueue(stripe, pending.results.map(({ key }) => candidates[key]));
+        ORDER BY idx DESC`,
+    ).bind(JSON.stringify(candidates.map((item) => item.id)), config.provider).all<{ idx: number }>();
+    if (pending.results.length) await enqueue(stripe, pending.results.map(({ idx }) => candidates[idx]));
   }
   await config.db.prepare(
-    `UPDATE stripe_fiscal_scans SET due=?,cursor=?,through=?,until_at=? WHERE stream=? AND through=? AND cursor IS ?`,
+    `UPDATE stripe_fiscal_scans SET due=?,\`cursor\`=?,through=?,until_at=?
+     WHERE stream=? AND through=? AND \`cursor\` ${mysql ? "<=>" : "IS"} ?`,
   ).bind(cursor ? now : now + 3600, cursor, cursor ? due.through : through, cursor ? through : null,
     due.stream, due.through, due.cursor).run();
 }

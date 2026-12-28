@@ -43,7 +43,7 @@ async function ledger(t: TestContext, firstNumber: number, country = "BG", numbe
     seller: { name: "Peak Example Ltd", address: "1 Test St, Sofia", country: "BG", registration: "000000000", vatId: "BG000000000" },
     async notify(account, number) { notices.push(account.id + "/" + number); },
   };
-  const account = { id: "buyer", owner_user_id: "owner" };
+  const account = { id: "buyer" };
   const taxPoint = Date.now() / 1000;
   const amounts: FiscalAmounts = {
     customer: { name: "Example Buyer", address: "2 Test St, Sofia", country: "BG", registration: null, vatId: null },
@@ -73,6 +73,7 @@ test("foreign sales freeze one ECB rate and reverse the exact EUR totals across 
   config.loadEuroRate = async () => { throw new Error("No second conversion"); };
   assert.deepEqual(await issue(), original);
   await assert.rejects(issueInvoice(config, account, "other", "in_sale", { ...amounts, currency: "gbp" }), /replay/);
+  await assert.rejects(issueInvoice(config, account, "other", "in_sale", { ...amounts, vat: 0, net: 1200 }), /replay/);
   const totals = { net: original.euro!.net, vat: original.euro!.vat };
   for (let index = 0; index < 3; index++) {
     const credit = await issueCredit(config, account, "refund", "in_sale", original, {
@@ -150,6 +151,7 @@ test("a standalone ledger uses its own seller, brand and series and isolates doc
   const csv = await salesJournalCsv(config, "2026-09");
   assert.match(await new Response(csv).text(), /test;invoice;4000000001;.*BG000000000.*\r\ntest;credit_note;4000000002;/);
   const live = { ...config, test: false };
+  await assert.rejects(issue({ ...live, archive: { async store() {} } }, "other-sale"), /series mismatch/);
   for (const [other, id] of [[live, account.id], [config, "another"]] as const) {
     assert.equal(await readDocumentPdf(other, id, invoice.number), null);
     assert.equal(await fiscalInvoiceNumber(other, id, "in_sale"), null);

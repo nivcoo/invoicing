@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+const config = {
+  test: true, firstNumber: 1, provider: "shop", language: "fr",
+  seller: { name: "Example", address: "1 Test St, Sofia", country: "BG", registration: "000000000", vatId: "BG000000000" },
+  brand: {
+    name: "Example", footer: "Example",
+    svg: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="32"><circle cx="16" cy="16" r="15"/></svg>',
+  },
+};
+const accountId = "buyer";
+const invoiceRef = "order-1";
+const taxPoint = Math.floor(Date.now() / 1000);
+const line = { kind: "services", description: "Setup", quantity: 1, rate: 20, unitNet: 1000 };
+const invoice = {
+  config, accountId, invoiceRef, eventRef: "payment-1", taxPoint, currency: "eur", taxReason: "standard",
+  customer: { name: "Buyer", address: "2 Test St, Sofia", country: "BG" },
+  lines: [line], totals: { net: 1000, vat: 200, gross: 1200 },
+};
+
+function run(url: string, command: string, request: unknown, success = true) {
+  const result = spawnSync(process.execPath, [cli, command], {
+    input: typeof request === "string" ? request : JSON.stringify(request),
+    env: { ...process.env, INVOICING_DATABASE_URL: url }, encoding: "utf8", maxBuffer: 3_000_000,
+  });
+  assert.ifError(result.error);
+  if (!success) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    const { error } = JSON.parse(result.stderr);
+    assert.equal(typeof error, "string");
+    assert.doesNotMatch(result.stderr, /secret|password|Buyer|\bat .*\.js/i);
+    return;
+  }
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+  return JSON.parse(result.stdout);
+}
+
+function ledger(t: TestContext, settings: object = config) {
+  const directory = mkdtempSync(join(tmpdir(), "invoicing-cli-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const url = pathToFileURL(join(directory, "ledger.sqlite")).href;
+  assert.deepEqual(run(url, "init", { config: settings }), { ok: true });
+  return run.bind(null, url);
+}
+
+test("the CLI issues a paid sale and a subscription renewal and replays credits by source", t => {
+  const call = ledger(t);
+  const sale = call("invoice", { ...invoice, status: "paid" });
+  assert.equal(sale.number, "0000000001");
+  assert.equal(sale.gross, 1200);
+  assert.equal(sale.format.language, "bg-fr");
+  assert.deepEqual(call("invoice", { ...invoice, status: "paid" }), sale);
+  call("settle", { config, accountId, invoiceRef, status: "void" }, false);
+  call("settle", { config, accountId: "other", invoiceRef, status: "paid" }, false);
+  const renewal = call("invoice", {
+    ...invoice, eventRef: "payment-2", invoiceRef: "cycle-2",
+    lines: [{ ...line, description: "Monthly subscription", start: taxPoint, end: taxPoint + 86400 * 30 }],
+  });
+  assert.equal(renewal.number, "0000000002");
+  assert.equal(renewal.lines[0].start, taxPoint);
+  assert.deepEqual(call("settle", { config, accountId, invoiceRef: "cycle-2", status: "paid" }), { ok: true });
+  const refund = {
+    config, accountId, invoiceRef, eventRef: "refund-1", source: "credit-1",
+    amount: 300, reason: "Partial refund", taxPoint,
+  };
+  const credit = call("credit", refund);
+  assert.equal(credit.original.number, sale.number);
+  assert.equal(credit.gross, -300);
+  assert.deepEqual(call("credit", refund), credit);
+  call("credit", { ...refund, amount: 400 }, false);
+  const { items } = call("history", { config, accountId });
+  assert.deepEqual(items.map((item: { status: string | null }) => item.status), [null, "paid", "paid"]);
+  const page = call("history", { config, accountId, limit: 1, offset: 1 });
+  assert.equal(page.total, 3);
+  assert.equal(page.items[0].number, renewal.number);
+  const { base64 } = call("pdf", { config, accountId, number: sale.number });
+  assert.equal(Buffer.from(base64, "base64").subarray(0, 5).toString(), "%PDF-");
+  assert.equal(call("pdf", { config, accountId, invoiceRef }).base64, base64);
+  call("pdf", { config, accountId: "other", invoiceRef }, false);
+  call("pdf", { config, accountId: "other", number: sale.number }, false);
+  const month = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Sofia", year: "numeric", month: "2-digit" })
+    .format(sale.issuedAt * 1000);
+  assert.match(call("journal", { config, month }).csv, /test;invoice;0000000001/);
+  assert.match(call("vat", { config, quarter: "2026-Q4" }).csv, /country/);
+});
+
+test("the CLI preserves French terms and prefix when issuing a credit note", t => {
+  const settings = {
+    ...config, numbering: { prefix: "EX", minDigits: 4 },
+    format: { pageSize: "Letter", accent: "#2266ff" },
+    brand: { ...config.brand, logoWidth: 100, logoHeight: 32 },
+    seller: { name: "Example SAS", country: "FR", address: "Paris", registration: "123456782", vatId: "FR11123456782" },
+  };
+  const call = ledger(t, settings);
+  const france = {
+    legalForm: "SAS", registryCity: "Paris", shareCapitalCents: 500000, customerType: "individual",
+    vatOnDebits: true, earlyPaymentDiscount: "Néant", dueAt: taxPoint, serviceAt: taxPoint,
+  };
+  const sale = call("invoice", {
+    ...invoice, config: settings, customer: { name: "Buyer", country: "FR", address: "Lyon" }, france,
+  });
+  assert.equal(sale.number, "EX-0001");
+  assert.equal(sale.format.pageSize, "Letter");
+  assert.equal(sale.format.accent, "#2266ff");
+  const credit = call("credit", {
+    config: settings, accountId, invoiceRef, eventRef: "refund-1", source: "credit-1",
+    amount: 1200, reason: "Annulation", taxPoint,
+  });
+  assert.equal(credit.number, "EX-0002");
+  assert.deepEqual(credit.france, france);
+});
+
+test("invalid inputs do not consume a number or leak credentials and customer data", t => {
+  const call = ledger(t);
+  call("invoice", '{"secret":"password"', false);
+  call("invoice", { ...invoice, config: { ...config, test: "false" } }, false);
+  call("invoice", { ...invoice, config: { ...config, seller: { ...config.seller, registration: "111111111" } } }, false);
+  call("invoice", { ...invoice, config: { ...config, test: false } }, false);
+  call("invoice", { ...invoice, config: { ...config, format: { password: "secret" } } }, false);
+  call("invoice", { ...invoice, currency: "xyz" }, false);
+  call("invoice", { ...invoice, totals: { ...invoice.totals, vat: 210 } }, false);
+  call("invoice", { ...invoice, lines: [{ ...line, unitNet: Number.MAX_SAFE_INTEGER + 1 }] }, false);
+  call("invoice", { ...invoice, status: "invalid" }, false);
+  call("history", { config, accountId, offset: -1 }, false);
+  call("credit", { config, accountId, invoiceRef, eventRef: "refund", taxPoint, source: "credit-1" }, false);
+  run("mysql://user:secret@localhost/shop?debug=true", "init", { config }, false);
+  assert.equal(call("invoice", invoice).number, "0000000001");
+});

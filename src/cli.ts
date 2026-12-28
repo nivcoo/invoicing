@@ -1,0 +1,259 @@
+#!/usr/bin/env node
+import { access } from "node:fs/promises";
+import { json } from "node:stream/consumers";
+import { fileURLToPath } from "node:url";
+import { filesystemArchive } from "./filesystem.js";
+import { translationLanguage } from "./format.js";
+import { initializeSqlite, sqliteDatabase } from "./sqlite.js";
+import { supportsCurrency } from "./model.js";
+import {
+  collectEuroPublication, documentFormat, euVatQuarterCsv, existingDocument, fiscalHistory, fiscalInvoiceNumber,
+  invoiceSeries, invoiceTotals,
+  issueCredit, issueInvoice, languageFor, priceLine, readDocumentPdf, salesJournalCsv, settleInvoice,
+  type CreditAllocation, type DocumentFormat, type FiscalAmounts, type FiscalParty, type FrenchTerms, type InvoiceDatabase,
+  type InvoiceNumbering, type Invoicing, type PriceLineInput,
+} from "./index.js";
+
+type Input = Record<string, unknown>;
+class RequestError extends Error {}
+
+function object(value: unknown): Input {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new RequestError("Expected a JSON object");
+  return value as Input;
+}
+
+function text(value: unknown, field: string) {
+  if (typeof value !== "string" || !value.trim() || value.includes("\0")) throw new RequestError("Invalid " + field);
+  return value;
+}
+
+function identifier(value: unknown, field: string) {
+  const id = text(value, field);
+  if (id.trim() !== id || id.length > (field === "accountId" ? 255 : 512))
+    throw new RequestError("Invalid " + field);
+  return id;
+}
+
+function integer(value: unknown, field: string, minimum = 1) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum)
+    throw new RequestError("Invalid " + field);
+  return value;
+}
+
+function party(value: unknown): FiscalParty {
+  const { name, address, country, registration, vatId } = object(value);
+  if (typeof country !== "string" || !/^[A-Z]{2}$/.test(country)) throw new RequestError("Invalid country");
+  return {
+    name: text(name, "name"), address: text(address, "address"), country,
+    registration: registration == null ? null : text(registration, "registration"),
+    vatId: vatId == null ? null : text(vatId, "vatId"),
+  };
+}
+
+function settings(value: unknown) {
+  const input = object(value);
+  const { test, provider } = input;
+  const seller = party(input.seller);
+  if (!seller.registration) throw new RequestError("Missing seller registration");
+  if (typeof test !== "boolean") throw new RequestError("Expected config.test to be a boolean");
+  if (typeof provider !== "string" || !/^[a-z][a-z0-9_-]{0,62}$/.test(provider))
+    throw new RequestError("Invalid provider");
+  const firstNumber = integer(input.firstNumber, "firstNumber");
+  const numbering = input.numbering === undefined ? undefined : object(input.numbering) as InvoiceNumbering;
+  invoiceSeries(seller.country, firstNumber, numbering);
+  return { test, provider, seller, firstNumber, numbering };
+}
+
+function invoiceAmounts(input: Input, country: string, taxPoint: number): FiscalAmounts {
+  const currency = text(input.currency, "currency").toLowerCase();
+  if (!supportsCurrency(country, currency)) throw new RequestError("Unsupported currency");
+  if (!Array.isArray(input.lines)) throw new RequestError("Expected an array of lines");
+  const lines = input.lines.map(line => priceLine(object(line) as PriceLineInput));
+  const totals = invoiceTotals(lines);
+  if (totals.gross <= 0) throw new RequestError("Invoice total must be positive");
+  if (input.totals !== undefined) {
+    const expected = object(input.totals);
+    if (expected.net !== totals.net || expected.vat !== totals.vat || expected.gross !== totals.gross)
+      throw new RequestError("Invoice totals mismatch");
+  }
+  const amounts: FiscalAmounts = {
+    customer: party(input.customer), currency, taxPoint, lines, ...totals,
+    taxReason: text(input.taxReason, "taxReason") as FiscalAmounts["taxReason"],
+  };
+  if (input.taxBasis !== undefined) amounts.taxBasis = text(input.taxBasis, "taxBasis");
+  if (input.mentions !== undefined) {
+    if (!Array.isArray(input.mentions)) throw new RequestError("Expected an array of mentions");
+    amounts.mentions = input.mentions.map(note => text(note, "mention"));
+  }
+  if (input.euConsumerVat !== undefined) {
+    const { scheme, country } = object(input.euConsumerVat);
+    if (scheme !== "small_seller" && scheme !== "oss") throw new RequestError("Invalid VAT scheme");
+    amounts.euConsumerVat = { scheme, country: text(country, "VAT country") };
+  }
+  return amounts;
+}
+
+function fields<T extends object>(value: unknown, allowed: (keyof T)[]) {
+  const data = object(value);
+  if (Object.keys(data).some(key => !allowed.includes(key as keyof T)))
+    throw new RequestError("Unknown invoice setting");
+  return data as T;
+}
+
+function formatFor(options: Input, country: string) {
+  const format = options.format === undefined ? {} : fields<Partial<DocumentFormat>>(options.format, [
+    "language", "pageSize", "dateFormat", "accent", "ink", "muted", "rule", "paper",
+  ]);
+  if (options.language !== undefined) {
+    if (format.language !== undefined) throw new RequestError("Specify language only once");
+    format.language = languageFor(country, text(options.language, "language"));
+  }
+  return documentFormat(country, format);
+}
+
+async function documentBrand(value: unknown, language: DocumentFormat["language"]) {
+  const { name, footer, svg, logoWidth, logoHeight } = object(value);
+  const { pdfAssets } = await import("../assets.mjs");
+  return {
+    name: text(name, "brand.name"), footer: text(footer, "brand.footer"),
+    logoWidth: logoWidth as number | undefined, logoHeight: logoHeight as number | undefined,
+    ...await pdfAssets(text(svg, "brand.svg"), [translationLanguage(language) ?? "fr"]),
+  };
+}
+
+async function execute(command: string, input: Input, db: InvoiceDatabase, base: ReturnType<typeof settings>) {
+  if (command === "collect-rates") {
+    await collectEuroPublication(db, Math.floor(Date.now() / 1000));
+    return { ok: true };
+  }
+  const config = { ...base, db };
+  if (command === "journal" || command === "vat") {
+    const stream = command === "journal" ? await salesJournalCsv(config, text(input.month, "month"))
+      : await euVatQuarterCsv(config, text(input.quarter, "quarter"));
+    if (!stream) throw new RequestError("Invalid reporting period");
+    return { csv: await new Response(stream).text() };
+  }
+  const accountId = identifier(input.accountId, "accountId");
+  if (command === "history") {
+    const cursor = input.cursor === undefined ? undefined : text(input.cursor, "cursor");
+    const limit = input.limit === undefined ? 20 : integer(input.limit, "limit");
+    const offset = input.offset === undefined ? 0 : integer(input.offset, "offset", 0);
+    if (limit > 100) throw new RequestError("History limit exceeds 100");
+    const page = input.limit === undefined && input.offset === undefined ? undefined : { limit, offset };
+    const history = await fiscalHistory(config, accountId, cursor, page);
+    if (!history) throw new RequestError("Invalid cursor");
+    return history;
+  }
+  if (command === "pdf") {
+    if ((input.number === undefined) === (input.invoiceRef === undefined))
+      throw new RequestError("Expected either number or invoiceRef");
+    const number = input.number === undefined
+      ? await fiscalInvoiceNumber(config, accountId, identifier(input.invoiceRef, "invoiceRef"))
+      : text(input.number, "number");
+    const pdf = number && await readDocumentPdf(config, accountId, number);
+    if (!pdf) throw new RequestError("Document not found");
+    return { base64: Buffer.from(pdf).toString("base64") };
+  }
+  const invoice = identifier(input.invoiceRef, "invoiceRef");
+  if (command === "settle") {
+    const { status } = input;
+    if (status !== "paid" && status !== "void" && status !== "uncollectible")
+      throw new RequestError("Invalid settlement status");
+    await settleInvoice(config, accountId, invoice, status);
+    return { ok: true };
+  }
+  const account = { id: accountId };
+  const event = identifier(input.eventRef, "eventRef");
+  const taxPoint = integer(input.taxPoint, "taxPoint");
+  const options = object(input.config);
+  const country = base.seller.country;
+  const archive = config.test && options.archive === undefined ? null : filesystemArchive(text(options.archive, "archive"), country);
+  if (command === "invoice") {
+    if (input.status !== undefined && input.status !== "paid") throw new RequestError("Invalid invoice status");
+    const amounts = invoiceAmounts(input, country, taxPoint);
+    const format = formatFor(options, country);
+    const issuance: Invoicing = { ...config, archive, format, brand: await documentBrand(options.brand, format.language) };
+    if (country === "FR") issuance.frenchTerms = async () => fields<FrenchTerms>(input.france, [
+      "legalForm", "enterpriseType", "shareCapitalCents", "registryCity", "deliveryAddress", "vatOnDebits",
+      "customerType", "customerSiren", "serviceAt", "customerBillingAddress", "sellerBillingAddress",
+      "purchaseOrder", "dueAt", "earlyPaymentDiscount", "latePaymentRate",
+    ]);
+    const document = await issueInvoice(issuance, account, event, invoice, amounts);
+    if (input.status === "paid") await settleInvoice(config, accountId, invoice, input.status);
+    return document;
+  }
+  const source = identifier(input.source, "source");
+  if (source === invoice) throw new RequestError("Credit source must differ from invoiceRef");
+  const original = await existingDocument(config, account, invoice, invoice);
+  if (!original || original.original) throw new RequestError("Invoice not found");
+  const brand = await documentBrand(options.brand, original.format?.language ?? languageFor(country));
+  return issueCredit({ ...config, archive, brand }, account, event, invoice, original, {
+    source, taxPoint, amount: integer(input.amount, "amount"), reason: text(input.reason, "reason"),
+    vat: input.vat === undefined ? undefined : integer(input.vat, "vat", 0),
+    allocations: input.allocations as CreditAllocation[] | undefined,
+  });
+}
+
+async function main() {
+  const command = process.argv[2];
+  const commands = ["init", "invoice", "credit", "settle", "history", "pdf", "journal", "vat", "collect-rates"];
+  if (process.argv.length !== 3 || !commands.includes(command))
+    throw new RequestError("Expected one of " + commands.join(", "));
+  const input = object(await json(process.stdin));
+  const base = settings(input.config);
+  const url = text(process.env.INVOICING_DATABASE_URL, "INVOICING_DATABASE_URL");
+  if (url.startsWith("mysql://")) {
+    const dsn = new URL(url);
+    if (!dsn.hostname || !dsn.username || dsn.pathname.length < 2 || dsn.search || dsn.hash)
+      throw new RequestError("Invalid MySQL URL");
+    const tls = process.env.INVOICING_MYSQL_TLS ?? "false";
+    if (tls !== "true" && tls !== "false") throw new RequestError("Invalid INVOICING_MYSQL_TLS");
+    const { createPool } = await import("mysql2/promise").catch(() => {
+      throw new RequestError("Install mysql2 to use MySQL or MariaDB");
+    });
+    const { mysqlDatabase, initializeMysql } = await import("./mysql.js");
+    const pool = createPool({
+      uri: url, timezone: "Z",
+      ssl: tls === "true" ? { rejectUnauthorized: true, verifyIdentity: true } : undefined,
+    });
+    try {
+      if (command === "init") {
+        await initializeMysql(pool, base);
+        return { ok: true };
+      }
+      return await execute(command, input, mysqlDatabase(pool), base);
+    } finally {
+      await pool.end();
+    }
+  }
+  const path = url.startsWith("file:") ? fileURLToPath(url) : url;
+  if (path.includes("://") || path === ":memory:") throw new RequestError("Expected a SQLite path or MySQL URL");
+  if (command !== "init") await access(path);
+  const { DatabaseSync } = await import("node:sqlite");
+  const sqlite = new DatabaseSync(path, { timeout: 5000 });
+  try {
+    if (command === "init") {
+      await initializeSqlite(sqlite, base);
+      return { ok: true };
+    }
+    return await execute(command, input, sqliteDatabase(sqlite), base);
+  } finally {
+    sqlite.close();
+  }
+}
+
+const publicErrors = new Set([
+  "Fiscal series mismatch", "Fiscal series exhausted", "Fiscal replay mismatch", "Fiscal document identity mismatch",
+  "Fiscal credit origin mismatch", "Fiscal credit VAT mismatch", "Concurrent fiscal issuance", "Invalid fiscal credit",
+  "Missing fiscal archive", "Conflicting invoice settlement", "Invoice not found", "Fiscal PDF integrity failure",
+]);
+
+try {
+  const result = await main();
+  process.stdout.write(JSON.stringify(result) + "\n");
+} catch (error) {
+  const message = error instanceof RequestError || (error instanceof Error && publicErrors.has(error.message)) ? error.message :
+    error instanceof SyntaxError ? "Invalid JSON" : "Invoicing command failed";
+  process.stderr.write(JSON.stringify({ error: message }) + "\n");
+  process.exitCode = 1;
+}

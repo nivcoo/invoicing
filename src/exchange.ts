@@ -111,9 +111,10 @@ async function publication(db: InvoiceDatabase | undefined, date: string): Promi
   }
   const row = { published_at: release.published / 1000, usd: quote("usd"), gbp: quote("gbp") };
   if (db) {
+    const conflict = db.dialect === "mysql" ? "ON DUPLICATE KEY UPDATE day=day" : "ON CONFLICT(day) DO NOTHING";
     const result = await db.prepare(`INSERT INTO fiscal_ecb_publications(day,published_at,usd,gbp)
-      VALUES (?,?,?,?) ON CONFLICT(day) DO NOTHING`).bind(date, row.published_at, row.usd, row.gbp).run();
-    if (!result.meta.changes) {
+      VALUES (?,?,?,?) ${conflict}`).bind(date, row.published_at, row.usd, row.gbp).run();
+    if (db.dialect === "mysql" || !result.meta.changes) {
       const prior = await savedPublication(db, date);
       if (prior?.published_at !== row.published_at || prior.usd !== row.usd || prior.gbp !== row.gbp)
         throw new Error("Conflicting ECB publications");

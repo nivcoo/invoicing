@@ -46,7 +46,7 @@ function original(input = invoice()): FiscalDocument {
 test("Stripe rejects another provider before reading the ledger or contacting Stripe", async () => {
   const config = { provider: "manual" } as unknown as StripeInvoicing;
   const stripe = {} as Stripe;
-  const account = { id: "buyer", owner_user_id: "owner", stripe_customer: "cus_example" };
+  const account = { id: "buyer", stripe_customer: "cus_example" };
   const event = { id: "evt_test", object_id: "re_test", kind: "refund.created" } as const;
   const mismatch = /Invalid Stripe invoice provider/;
   await assert.rejects(fiscalInvoice(config, stripe, account, event.id, invoice()), mismatch);
