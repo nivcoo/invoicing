@@ -121,7 +121,7 @@ Pour le paquet npm, installer le pilote uniquement pour ces moteurs. Les tests d
 npm install @nivcoo/invoicing mysql2@^3.27.0
 ```
 
-Pour une application Node, reprendre `config` dans l’exemple plus bas en remplaçant `db` par `mysqlDatabase(pool)`. Le code suivant initialise le registre au déploiement. Utiliser le même pool pour les opérations de l’application et le fermer à l’arrêt.
+Pour une application Node, reprendre `config` dans l’exemple plus bas en remplaçant `db` par `mysqlDatabase(pool)`. Le code suivant initialise le registre au déploiement. Utiliser le même pool pour les opérations de l’application et le fermer à l’arrêt. Avec MySQL 8 et `caching_sha2_password`, utiliser un socket local ou TLS avec un certificat vérifié dès la première connexion. Une connexion TCP sans TLS peut échouer après un redémarrage du serveur même si elle fonctionnait avec des identifiants en cache.
 
 ```ts
 import { createPool } from "mysql2/promise";
