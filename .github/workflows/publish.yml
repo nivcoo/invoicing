@@ -53,7 +53,17 @@ jobs:
       - run: composer install --no-interaction --no-progress --prefer-dist
       - run: composer test
       - run: pnpm pack
+      - name: Test the packaged CLI and browser entry point
+        run: |
+          npm install --prefix "$RUNNER_TEMP/consumer" --no-audit --no-fund --ignore-scripts ./nivcoo-invoicing-*.tgz
+          cd "$RUNNER_TEMP/consumer"
+          node --input-type=module -e 'import { priceLine, invoiceTotals } from "@nivcoo/invoicing/pricing"'
+          ./node_modules/.bin/invoicing schema <<'JSON' | jq -e '.statements | length > 0'
+          {"driver":"sqlite","config":{"test":true,"provider":"demo","firstNumber":1,
+          "seller":{"name":"Demo","address":"Sofia","country":"BG","registration":"000000000"}}}
+          JSON
       - run: npm publish ./nivcoo-invoicing-*.tgz --ignore-scripts --access public --dry-run
+        if: github.ref_type == 'tag'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: github.ref_type == 'tag'
         with:
