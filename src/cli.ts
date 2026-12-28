@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import { constants } from "node:fs";
 import { access, mkdir, readFile, stat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { filesystemArchive } from "./filesystem.js";
+import { brandSnapshot } from "./brand.js";
 import { translationLanguage } from "./format.js";
 import { initializeSqlite, sqliteDatabase, sqliteSchema } from "./sqlite.js";
 import { verifyBoundSeries } from "./config.js";
@@ -13,7 +15,7 @@ import {
   invoiceSeries, invoiceTotals,
   issueCredit, issueInvoice, languageFor, priceLine, readDocumentPdf, salesJournalCsv, settleInvoice,
   type CreditAllocation, type DocumentFormat, type FiscalAmounts, type FiscalParty, type FrenchTerms, type InvoiceDatabase,
-  type InvoiceNumbering, type Invoicing, type PriceLineInput,
+  type FiscalBrand, type InvoiceNumbering, type Invoicing, type PriceLineInput,
 } from "./index.js";
 
 type Input = Record<string, unknown>;
@@ -113,24 +115,61 @@ function formatFor(options: Input, country: string) {
   return documentFormat(country, format);
 }
 
-async function documentBrand(value: unknown, language: DocumentFormat["language"]) {
-  const { name, footer, png, svg, logoWidth, logoHeight } = object(value);
-  if ((svg === undefined) === (png === undefined)) throw new RequestError("Expected either brand.png or brand.svg");
-  const logo = png === undefined ? text(svg, "brand.svg") : Buffer.from(text(png, "brand.png"), "base64");
+async function logoSource({ logo, png, svg }: Input) {
+  if ([logo, png, svg].filter(value => value !== undefined).length !== 1)
+    throw new RequestError("Specify one brand logo, PNG or SVG");
+  if (png !== undefined) return Buffer.from(text(png, "brand.png"), "base64");
+  if (svg !== undefined) return text(svg, "brand.svg");
+  const path = text(logo, "brand.logo");
+  if (!isAbsolute(path) || !/\.(png|svg)$/i.test(path)) throw new RequestError("Expected an absolute PNG or SVG path");
+  const bytes = await readFile(path).catch(() => { throw new RequestError("Cannot read brand logo"); });
+  return /\.svg$/i.test(path) ? bytes.toString("utf8") : bytes;
+}
+
+function profiles(options: Input) {
+  return options.brands === undefined ? {} : object(options.brands);
+}
+
+function formatOptions(value: unknown) {
+  return value == null || (Array.isArray(value) && !value.length) ? {} : object(value);
+}
+
+interface Presentation {
+  brand?: string;
+  language?: unknown;
+  name?: string;
+  footer?: string;
+  format?: Partial<DocumentFormat>;
+}
+
+async function presentation(options: Input, country: string, overrides: Presentation, original?: DocumentFormat) {
+  const key = overrides.brand;
+  const brands = profiles(options);
+  if (key !== undefined && !Object.hasOwn(brands, key)) throw new RequestError("Unknown invoice brand");
+  const profile = object(key === undefined ? options.brand : brands[key]);
+  const format = original ?? formatFor({
+    language: overrides.language ?? profile.language ?? options.language,
+    format: { ...formatOptions(options.format), ...formatOptions(profile.format), ...formatOptions(overrides.format) },
+  }, country);
   const { pdfAssets } = await import("../assets.mjs");
-  return {
-    name: text(name, "brand.name"), footer: text(footer, "brand.footer"),
-    logoWidth: logoWidth as number | undefined, logoHeight: logoHeight as number | undefined,
-    ...await pdfAssets(logo, [translationLanguage(language) ?? "fr"]),
+  const brand: FiscalBrand = {
+    key, name: text(overrides.name ?? profile.name, "brand.name"), footer: text(overrides.footer ?? profile.footer, "brand.footer"),
+    logoWidth: (profile.logoWidth ?? undefined) as number | undefined,
+    logoHeight: (profile.logoHeight ?? undefined) as number | undefined,
+    ...await pdfAssets(await logoSource(profile), [translationLanguage(format.language) ?? "fr"]),
   };
+  return { format, brand };
 }
 
 async function execute(command: string, input: Input, db: InvoiceDatabase, base: ReturnType<typeof settings>) {
   const config = { ...base, db };
   if (command === "check") {
     const options = object(input.config);
-    const format = formatFor(options, base.seller.country);
-    await documentBrand(options.brand, format.language);
+    const keys = Object.keys(profiles(options));
+    for (const key of keys.length ? keys : [undefined]) {
+      const { brand } = await presentation(options, base.seller.country, { brand: key });
+      brandSnapshot(brand);
+    }
     await verifyBoundSeries(config, true);
     if (!base.test || options.archive !== undefined) {
       const directory = text(options.archive, "archive");
@@ -188,8 +227,16 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
   if (command === "invoice") {
     if (input.status !== undefined && input.status !== "paid") throw new RequestError("Invalid invoice status");
     const amounts = invoiceAmounts(input, country, taxPoint);
-    const format = formatFor(options, country);
-    const issuance: Invoicing = { ...config, archive, format, brand: await documentBrand(options.brand, format.language) };
+    const overrides = fields<Presentation>(input.presentation ?? {}, ["brand", "language", "name", "footer", "format"]);
+    const selected = overrides.brand ?? input.brand;
+    let brand = selected === undefined ? undefined : identifier(selected, "brand");
+    if (!brand && Object.keys(profiles(options)).length) {
+      const prior = await existingDocument(config, account, invoice, invoice);
+      if (!prior || prior.original) throw new RequestError("Missing invoice brand");
+      brand = prior.brand?.key;
+    }
+    const view = await presentation(options, country, { ...overrides, brand, language: overrides.language ?? input.language });
+    const issuance: Invoicing = { ...config, archive, ...view };
     if (country === "FR") issuance.frenchTerms = async () => fields<FrenchTerms>(input.france, [
       "legalForm", "enterpriseType", "shareCapitalCents", "registryCity", "deliveryAddress", "vatOnDebits",
       "customerType", "customerSiren", "serviceAt", "customerBillingAddress", "sellerBillingAddress",
@@ -203,7 +250,8 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
   if (source === invoice) throw new RequestError("Credit source must differ from invoiceRef");
   const original = await existingDocument(config, account, invoice, invoice);
   if (!original || original.original) throw new RequestError("Invoice not found");
-  const brand = await documentBrand(options.brand, original.format?.language ?? languageFor(country));
+  if (input.brand !== undefined && input.brand !== original.brand?.key) throw new RequestError("Fiscal brand mismatch");
+  const { brand } = await presentation(options, country, { brand: original.brand?.key }, original.format);
   return issueCredit({ ...config, archive, brand }, account, event, invoice, original, {
     source, taxPoint, amount: integer(input.amount, "amount"), reason: text(input.reason, "reason"),
     vat: input.vat === undefined ? undefined : integer(input.vat, "vat", 0),
@@ -267,6 +315,7 @@ async function main() {
 }
 
 const publicErrors = new Set([
+  "Fiscal brand mismatch", "Invalid fiscal brand", "Invalid fiscal logo dimensions",
   "Fiscal series mismatch", "Fiscal series exhausted", "Fiscal replay mismatch", "Fiscal document identity mismatch",
   "Fiscal credit origin mismatch", "Fiscal credit VAT mismatch", "Concurrent fiscal issuance", "Invalid fiscal credit",
   "Missing fiscal archive", "Conflicting invoice settlement", "Invoice not found", "Fiscal PDF integrity failure",

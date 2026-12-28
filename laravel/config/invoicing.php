@@ -22,6 +22,7 @@ return [
         'registration' => env('INVOICING_SELLER_REGISTRATION'),
         'vatId' => env('INVOICING_SELLER_VAT_ID'),
     ],
+    'brands' => [],
     'brand' => [
         'name' => env('INVOICING_BRAND', env('APP_NAME')),
         'footer' => env('INVOICING_FOOTER', env('APP_NAME')),

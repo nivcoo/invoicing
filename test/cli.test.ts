@@ -52,6 +52,41 @@ function ledger(t: TestContext, settings: object = config) {
   return run.bind(null, url);
 }
 
+test("the CLI resolves only trusted profiles and preserves the original credit presentation", t => {
+  const call = ledger(t);
+  const local = { ...config.brand, name: "Local", language: "fr", format: { accent: "#345678" } };
+  const options = { ...config, brands: { local, export: { ...config.brand, language: "en" } } };
+  const sale = { ...invoice, config: options, brand: "local", presentation: { footer: "shop.test" } };
+  call("invoice", { ...sale, presentation: { logo: "secret" } }, false);
+  call("invoice", { ...sale, brand: "constructor" }, false);
+  const first = call("invoice", sale);
+  assert.equal(first.number, "0000000001");
+  assert.equal(first.brand.footer, "shop.test");
+  assert.equal(first.format.accent, "#345678");
+  assert.deepEqual(call("invoice", { ...invoice, config: options }), first);
+  call("invoice", { ...sale, brand: "export" }, false);
+  assert.deepEqual(call("invoice", { ...sale, presentation: { footer: "renamed.test" } }), first);
+  const credit = {
+    config: options, accountId, invoiceRef, eventRef: "refund", source: "credit",
+    amount: 1200, reason: "Refund", taxPoint,
+  };
+  call("credit", { ...credit, brand: "export" }, false);
+  const issued = call("credit", credit);
+  assert.equal(issued.number, "0000000002");
+  assert.deepEqual(issued.brand, first.brand);
+  assert.deepEqual(issued.format, first.format);
+});
+
+test("enabling profiles keeps the default logo available to earlier sales", t => {
+  const call = ledger(t);
+  const original = call("invoice", invoice);
+  const profiles = { ...config, brands: { shop: { ...config.brand, format: [] } } };
+  assert.deepEqual(call("invoice", { ...invoice, config: profiles }), original);
+  call("invoice", { ...invoice, invoiceRef: "second", config: profiles }, false);
+  const sale = call("invoice", { ...invoice, invoiceRef: "second", config: profiles, brand: "shop" });
+  assert.equal(sale.number, "0000000002");
+});
+
 test("the CLI issues a paid sale and a subscription renewal and replays credits by source", t => {
   const call = ledger(t);
   const sale = call("invoice", { ...invoice, status: "paid" });

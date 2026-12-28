@@ -87,6 +87,7 @@ export interface FiscalAmounts {
 }
 
 export interface FiscalBrand {
+  key?: string;
   name: string;
   wordmark: string;
   logoWidth?: number;
@@ -103,6 +104,7 @@ export interface CreditAllocation {
 }
 
 export interface FiscalDocument extends FiscalAmounts {
+  brand?: Pick<FiscalBrand, "key" | "name" | "footer" | "logoWidth" | "logoHeight"> & { logoSha256: string };
   euro?: { rate: EuroRate; net: number; vat: number };
   format?: DocumentFormat;
   france?: FrenchTerms;

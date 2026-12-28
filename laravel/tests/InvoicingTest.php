@@ -10,8 +10,10 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use LogicException;
+use Nivcoo\Invoicing\Contracts\InvoicePresenter;
 use Nivcoo\Invoicing\Facades\Invoicing;
 use Nivcoo\Invoicing\InvoicingException;
+use Nivcoo\Invoicing\InvoicePresentation;
 use Nivcoo\Invoicing\InvoicingServiceProvider;
 use Nivcoo\Invoicing\Models\FiscalDocument;
 use Orchestra\Testbench\TestCase;
@@ -59,25 +61,30 @@ final class InvoicingTest extends TestCase
         parent::tearDown();
     }
 
-    private function sale(): array
+    private function sale(array $options = [], ?InvoicePresentation $presentation = null): array
     {
-        return Invoicing::invoice([
+        return Invoicing::invoice($options + [
             'accountId' => 42, 'invoiceRef' => 'order-1', 'eventRef' => 'payment-1', 'status' => 'paid',
             'customer' => ['name' => 'Buyer', 'address' => '2 Example Street, Sofia', 'country' => 'BG'],
-            'currency' => 'eur', 'taxReason' => 'standard', 'taxPoint' => 1782864000, 'language' => 'fr',
+            'currency' => 'eur', 'taxReason' => 'standard', 'taxPoint' => 1782864000,
             'lines' => [['kind' => 'services', 'description' => 'Abonnement', 'quantity' => 1, 'unitGross' => 600, 'rate' => 20]],
+        ], $presentation);
+    }
+
+    private function credit(): array
+    {
+        return Invoicing::credit([
+            'accountId' => 42, 'invoiceRef' => 'order-1', 'eventRef' => 'refund-1', 'source' => 'credit-1',
+            'taxPoint' => 1782867600, 'amount' => 240, 'reason' => 'Remboursement partiel',
         ]);
     }
 
     public function test_sale_and_credit_share_the_same_archive_and_ledger(): void
     {
-        $sale = $this->sale();
+        $sale = $this->sale(['language' => 'fr']);
         self::assertSame('0000000001', $sale['number']);
-        self::assertSame($sale, $this->sale());
-        $credit = Invoicing::credit([
-            'accountId' => 42, 'invoiceRef' => 'order-1', 'eventRef' => 'refund-1', 'source' => 'credit-1',
-            'taxPoint' => 1782867600, 'amount' => 240, 'reason' => 'Remboursement partiel',
-        ]);
+        self::assertSame($sale, $this->sale(['language' => 'fr']));
+        $credit = $this->credit();
         self::assertSame($sale['number'], $credit['original']['number']);
         $history = Invoicing::history(42);
         self::assertSame([-240, 600], array_column($history['items'], 'amount'));
@@ -95,6 +102,91 @@ final class InvoicingTest extends TestCase
         self::assertFalse(FiscalDocument::forAccount(43)->exists());
         $this->expectException(InvoicingException::class);
         Invoicing::pdf(43, $sale['number']);
+    }
+
+    public function test_presenter_runs_per_sale_and_an_explicit_presentation_takes_precedence(): void
+    {
+        $this->app->bind(InvoicePresenter::class, fn () => new class implements InvoicePresenter
+        {
+            public function present(array $sale): InvoicePresentation
+            {
+                return new InvoicePresentation(name: 'Store '.$sale['accountId'], language: 'fr');
+            }
+        });
+
+        $settings = config('invoicing');
+        $first = $this->sale(['presentation' => ['name' => 'Untrusted']]);
+        $other = $this->sale(['invoiceRef' => 'order-2', 'accountId' => 8]);
+        self::assertSame('Store 42', $first['brand']['name']);
+        self::assertSame('Store 8', $other['brand']['name']);
+        self::assertSame('bg-fr', $other['format']['language']);
+        $custom = $this->sale(['invoiceRef' => 'order-3'], new InvoicePresentation(
+            name: 'Events', language: 'de', footer: 'events.test', format: ['accent' => '#225588'],
+        ));
+        self::assertSame('Events', $custom['brand']['name']);
+        self::assertSame('events.test', $custom['brand']['footer']);
+        self::assertSame('bg-de', $custom['format']['language']);
+        self::assertSame('#225588', $custom['format']['accent']);
+        self::assertSame($first['brand'], $this->credit()['brand']);
+        self::assertSame($settings, config('invoicing'));
+    }
+
+    public function test_brands_share_a_series_and_credits_keep_the_original_presentation(): void
+    {
+        $logo = $this->directory.'/english.svg';
+        file_put_contents($logo, '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="32"><rect width="32" height="32"/></svg>');
+        config(['invoicing.language' => 'en', 'invoicing.brands' => [
+            'fr' => [
+                'language' => 'fr', 'name' => 'Exemple', 'footer' => 'exemple.test',
+                'logo' => config('invoicing.brand.logo'), 'format' => ['accent' => '#112233'],
+            ],
+            'en' => ['language' => 'en', 'name' => 'Example', 'footer' => 'example.test', 'logo' => $logo],
+        ]]);
+        $settings = config('invoicing');
+        self::assertSame(0, Artisan::call('invoicing:check'));
+        $first = $this->sale(['brand' => 'fr']);
+        $second = $this->sale(['brand' => 'en', 'language' => 'de', 'invoiceRef' => 'order-2', 'eventRef' => 'payment-2']);
+
+        self::assertSame($settings, config('invoicing'));
+        self::assertSame('0000000001', $first['number']);
+        self::assertSame('fr', $first['brand']['key']);
+        self::assertSame('Exemple', $first['brand']['name']);
+        self::assertSame('exemple.test', $first['brand']['footer']);
+        self::assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $first['brand']['logoSha256']);
+        foreach (['logo', 'svg', 'png', 'wordmark'] as $field) {
+            self::assertArrayNotHasKey($field, $first['brand']);
+        }
+        self::assertSame('bg-fr', $first['format']['language']);
+        self::assertSame('#112233', $first['format']['accent']);
+        self::assertSame('0000000002', $second['number']);
+        self::assertSame('en', $second['brand']['key']);
+        self::assertSame('example.test', $second['brand']['footer']);
+        self::assertNotSame($first['brand']['logoSha256'], $second['brand']['logoSha256']);
+        self::assertSame('bg-de', $second['format']['language']);
+        self::assertSame($settings['format']['accent'], $second['format']['accent']);
+
+        config([
+            'invoicing.brands.fr.name' => 'Nouveau', 'invoicing.brands.fr.footer' => 'nouveau.test',
+            'invoicing.brands.fr.language' => 'en', 'invoicing.brands.fr.format.accent' => '#445566',
+        ]);
+        $updated = config('invoicing');
+        $credit = $this->credit();
+        self::assertSame($updated, config('invoicing'));
+        self::assertSame('0000000003', $credit['number']);
+        self::assertSame($first['number'], $credit['original']['number']);
+        self::assertSame($first['brand'], $credit['brand']);
+        self::assertSame($first['format'], $credit['format']);
+    }
+
+    public function test_only_configured_brand_keys_can_issue_an_invoice(): void
+    {
+        config(['invoicing.brands' => ['fr' => ['language' => 'fr'] + config('invoicing.brand')]]);
+        $this->assertThrows(fn () => $this->sale(), InvoicingException::class);
+        $this->assertThrows(fn () => $this->sale(['brand' => 'unknown']), InvoicingException::class);
+        $custom = ['key' => 'fr', 'logo' => config('invoicing.brand.logo')];
+        $this->assertThrows(fn () => $this->sale(['brand' => $custom]), InvoicingException::class);
+        self::assertFalse(FiscalDocument::query()->exists());
+        self::assertSame('0000000001', $this->sale(['brand' => 'fr'])['number']);
     }
 
     public function test_model_cannot_write_even_without_events(): void

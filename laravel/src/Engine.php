@@ -41,8 +41,7 @@ final class Engine
         if (is_int($data['accountId'] ?? null)) {
             $data['accountId'] = (string) $data['accountId'];
         }
-        $data['config'] = $this->settings($options, $command, $data['language'] ?? $options['language']);
-        unset($data['language']);
+        $data['config'] = $this->settings($options, $command);
         try {
             $result = $this->process->timeout($options['timeout'])
                 ->env($environment)
@@ -60,7 +59,7 @@ final class Engine
         }
     }
 
-    private function settings(array $options, string $command, string $language): array
+    private function settings(array $options, string $command): array
     {
         $settings = [
             'seller' => $options['seller'],
@@ -73,20 +72,9 @@ final class Engine
             return $settings;
         }
 
-        $brand = array_filter($options['brand'], static fn ($value) => $value !== null);
-        $logo = $brand['logo'] ?? '';
-        if (! is_file($logo) || ! is_readable($logo)) {
-            throw new InvoicingException('Set invoicing.brand.logo to a readable PNG or SVG file.');
-        }
-        unset($brand['logo']);
-        $bytes = file_get_contents($logo);
-        if (strtolower(pathinfo($logo, PATHINFO_EXTENSION)) === 'svg') {
-            $brand['svg'] = $bytes;
-        } else {
-            $brand['png'] = base64_encode($bytes);
-        }
-        $settings['brand'] = $brand;
-        $settings['language'] = $language;
+        $settings['brand'] = $options['brand'];
+        $settings['brands'] = (object) ($options['brands'] ?? []);
+        $settings['language'] = $options['language'];
         $settings['format'] = (object) $options['format'];
         if ($options['archive'] !== null) {
             $settings['archive'] = $options['archive'];

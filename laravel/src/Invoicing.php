@@ -5,13 +5,19 @@ declare(strict_types=1);
 namespace Nivcoo\Invoicing;
 
 use Illuminate\Http\Response;
+use Nivcoo\Invoicing\Contracts\InvoicePresenter;
 
 final class Invoicing
 {
-    public function __construct(private readonly Engine $engine) {}
+    public function __construct(
+        private readonly Engine $engine,
+        private readonly ?InvoicePresenter $presenter = null,
+    ) {}
 
-    public function invoice(array $sale): array
+    public function invoice(array $sale, ?InvoicePresentation $presentation = null): array
     {
+        $sale['presentation'] = $presentation ?? $this->presenter?->present($sale);
+
         return $this->engine->run('invoice', $sale);
     }
 

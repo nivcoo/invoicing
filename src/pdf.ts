@@ -1,6 +1,7 @@
 import { isInvoiceNumber } from "../numbering.mjs";
 import type { PDFPage } from "pdf-lib";
 import { documentFormat, translationLanguage } from "./format.js";
+import { documentBrand, logoSize } from "./brand.js";
 import { frenchMentions } from "./france.js";
 import { documentLabels } from "./labels.js";
 import { discountLabel, itemLabel } from "./locales/categories.js";
@@ -57,6 +58,7 @@ function checkDocument(doc: FiscalDocument) {
 }
 
 export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand): Promise<Uint8Array> {
+  brand = documentBrand(doc, brand);
   const format = documentFormat(doc.seller.country, doc.format);
   checkDocument(doc);
   const [{ PDFDocument, PageSizes, rgb }, { documentText }] = await Promise.all([
@@ -86,10 +88,7 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand): P
   const grey = colorFromHex(format.muted ?? "#545761");
   const rule = colorFromHex(format.rule ?? "#d9d6d1");
   const paper = colorFromHex(format.paper ?? "#f9f8f5");
-  const { logoWidth = 108, logoHeight = 22 } = brand;
-  if (!Number.isFinite(logoWidth) || !Number.isFinite(logoHeight) ||
-      logoWidth < 1 || logoWidth > 180 || logoHeight < 1 || logoHeight > 34)
-    throw new Error("Invalid fiscal logo dimensions");
+  const { logoWidth, logoHeight } = logoSize(brand);
   const labels = documentLabels(format.language);
   const { primary, secondary, both } = labels;
   const headingHeight = secondary ? 41 : 28;

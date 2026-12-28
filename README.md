@@ -88,6 +88,72 @@ php artisan invoicing:vat 2026-Q3 > tva.csv
 php artisan invoicing:collect-rates
 ```
 
+### Présentation fixe ou variable
+
+Pour une marque unique, garder simplement `brand`, `language` et `format` dans `config/invoicing.php`. `Invoicing::invoice($sale)` suffit. Pour une exception, passer une présentation au deuxième argument. Toutes ses propriétés sont facultatives.
+
+```php
+use Nivcoo\Invoicing\Facades\Invoicing;
+use Nivcoo\Invoicing\InvoicePresentation;
+
+$invoice = Invoicing::invoice($sale, new InvoicePresentation(
+    name: 'Atelier', footer: 'atelier.example', language: 'fr', format: ['accent' => '#165899'],
+));
+```
+
+Pour plusieurs enseignes d’un même vendeur, publier la configuration et définir `brands` avec des clés stables. Seul le logo du profil choisi est chargé à l’émission. `php artisan invoicing:check` vérifie tous les profils.
+
+```php
+'brands' => [
+    'local' => [
+        'name' => 'Atelier', 'footer' => 'atelier.example', 'language' => 'fr',
+        'logo' => resource_path('images/atelier.svg'), 'format' => ['accent' => '#165899'],
+    ],
+    'international' => [
+        'name' => 'Studio', 'footer' => 'studio.example', 'language' => 'en',
+        'logo' => resource_path('images/studio.png'),
+    ],
+],
+```
+
+Dès que `brands` contient des profils, chaque nouvelle vente doit en sélectionner un. Utiliser `$sale['brand'] = $order->brand_key` ou passer `new InvoicePresentation(brand: $order->brand_key)`. Un champ `language` peut personnaliser la langue du client indépendamment de la devise. Le chemin du logo appartient à la configuration serveur. Le choix de la présentation ne modifie ni la société, ni le prestataire, ni la connexion, ni la série.
+
+Pour centraliser ce choix, l’application peut fournir un présentateur au conteneur Laravel. Cet exemple retrouve la commande par sa référence de vente stable. Enregistrer la marque et la langue dès l’achat pour qu’un webhook, un renouvellement ou un job puisse les retrouver indépendamment du domaine et de la langue de la requête.
+
+```php
+namespace App\Billing;
+
+use App\Models\Order;
+use Nivcoo\Invoicing\Contracts\InvoicePresenter;
+use Nivcoo\Invoicing\InvoicePresentation;
+
+final class OrderPresenter implements InvoicePresenter
+{
+    public function present(array $sale): InvoicePresentation
+    {
+        $order = Order::where('invoice_ref', $sale['invoiceRef'])
+            ->where('account_id', $sale['accountId'])->sole();
+
+        return new InvoicePresentation(brand: $order->brand_key, language: $order->locale);
+    }
+}
+```
+
+Dans `App\Providers\AppServiceProvider::register()`, ajouter la liaison suivante.
+
+```php
+$this->app->bind(
+    \Nivcoo\Invoicing\Contracts\InvoicePresenter::class,
+    \App\Billing\OrderPresenter::class,
+);
+```
+
+`Invoicing::invoice($sale)` appelle le présentateur pour chaque vente. Une présentation passée explicitement remplace le présentateur pour cet appel. Les valeurs fournies ont priorité sur les champs de la vente, puis sur le profil et les valeurs globales. La configuration partagée reste intacte. Aucune fermeture à stocker dans la configuration ou le job.
+
+La facture conserve la clé de marque, le nom, le pied de page, les dimensions, l’empreinte du PNG et le format. La clé de dédoublonnage reste commune aux enseignes. Une même référence rejouée sous une autre marque est refusée. Une reprise sans clé retrouve celle de la pièce déjà enregistrée. `Invoicing::credit($adjustment)` reprend la présentation de l’original sans appeler le présentateur. Les téléchargements servent toujours le PDF archivé.
+
+Pour changer de logo, garder le fichier et le profil précédents et créer une nouvelle clé. Une empreinte différente bloque l’avoir avant la numérotation. Si le premier logo était celui de `brand`, conserver ce réglage pour les pièces sans clé et créer les nouvelles enseignes dans `brands`. Les pièces antérieures à la 2.1 utilisent la présentation par défaut pour les nouveaux avoirs.
+
 ## JavaScript et TypeScript
 
 Le paquet fournit des modules ES et leurs types TypeScript. Les exemples utilisent Node.js 26.
@@ -140,7 +206,7 @@ Pour les intégrations hors Laravel, installer le paquet npm dans les dépendanc
 
 Définir `INVOICING_DATABASE_URL` dans l’environnement du processus. Donner un chemin SQLite privé, une URL `file:` ou une URL `mysql://utilisateur:mot-de-passe@hote:3306/base` pour les deux serveurs SQL. Encoder les caractères spéciaux des identifiants dans l’URL, sans paramètres ni fragment. Pour une connexion distante, activer `INVOICING_MYSQL_TLS=true` avec un certificat reconnu.
 
-Utiliser `INVOICING_MYSQL_CA` pour le chemin d’un certificat CA privé ou `INVOICING_MYSQL_SOCKET` pour un socket local. Enregistrer cette vente de test dans `vente.json`. Le champ `config` est commun à toutes les commandes. En production, renseigner `config.test` à `false` et fournir le chemin absolu d’une archive privée durable dans `config.archive`. Fournir un logo de confiance dans `brand.png` en base64 ou dans `brand.svg` en texte.
+Utiliser `INVOICING_MYSQL_CA` pour le chemin d’un certificat CA privé ou `INVOICING_MYSQL_SOCKET` pour un socket local. Enregistrer cette vente de test dans `vente.json`. Le champ `config` est commun à toutes les commandes et doit être construit côté serveur. En production, renseigner `config.test` à `false` et fournir le chemin absolu d’une archive privée durable dans `config.archive`. Fournir un logo de confiance dans `brand.png` en base64, dans `brand.svg` en texte ou dans `brand.logo` par chemin absolu.
 
 ```json
 {
@@ -184,6 +250,8 @@ export INVOICING_DATABASE_URL="$PWD/test.sqlite"
 | `pdf` | `accountId` et soit `number` de la pièce, soit `invoiceRef` de la vente | `{base64}` |
 | `journal`, `vat` | `month` comme `2026-09` ou `quarter` comme `2026-Q3` respectivement | `{csv}` |
 | `collect-rates` | Aucune | `{ok: true}` |
+
+Avec plusieurs marques, renseigner `config.brands` comme dans la [configuration Laravel](#présentation-fixe-ou-variable). Pour `invoice`, passer la clé dans `brand` à la racine du message. L’objet facultatif `presentation` accepte `brand`, `language`, `name`, `footer` et `format`. Omettre ces options pour `credit`, qui retrouve le profil par sa clé.
 
 ### Intégration des paiements
 
@@ -269,6 +337,10 @@ sqlite.close();
 ```
 
 Les deux carnets coûtent 24,00 € TTC avant la remise de 2,40 €. La personnalisation ajoute 5,00 € HT. La facture totalise **23,00 € HT, 4,60 € de TVA et 27,60 € TTC**. Le retour d’un carnet produit un avoir de **−10,80 € TTC**, dont −1,80 € de TVA. L’application effectue le remboursement séparément.
+
+### Marques en JavaScript
+
+Préparer les ressources de chaque logo une fois avec `pdfAssets`. Pour émettre, passer une copie de la configuration avec `brand: { ...assets, key: "local", name: "Atelier", footer: "atelier.example" }` et les options `format` souhaitées. Pour un avoir, sélectionner la marque avec `original.brand?.key` dans la configuration serveur puis appeler `issueCredit`. Ne jamais modifier la configuration d’une autre vente en cours.
 
 ### React et navigateur
 

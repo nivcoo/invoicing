@@ -3,6 +3,7 @@ import { fiscalPosition, seriesFor, verifySeries, type FiscalAccount, type Fisca
 import { supportsCurrency, type CreditAllocation, type FiscalAmounts, type FiscalDocument } from "./model.js";
 import { loadEuroRate, toEuroMinor } from "./exchange.js";
 import { renderDocument } from "./pdf.js";
+import { brandSnapshot } from "./brand.js";
 import { documentFormat } from "./format.js";
 import { creditAmounts, type CreditedLine } from "./amounts.js";
 import { identifier, testFlag } from "./database.js";
@@ -128,7 +129,7 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
       .first<{ next: number; previous: number; credited: number; creditedVat: number }>();
     const prior = await documentInSeries(config, account, issue.source, issue.invoice, lastNumber);
     if (prior) {
-      if (prior.currency !== issue.amounts.currency ||
+      if (prior.brand?.key !== config.brand.key || prior.currency !== issue.amounts.currency ||
           (!credit && (prior.net !== issue.amounts.net || prior.vat !== issue.amounts.vat)) ||
           prior.gross !== (credit ? -credit.adjustment.amount : issue.amounts.gross) ||
           (credit?.adjustment.vat !== undefined && prior.vat !== -credit.adjustment.vat) ||
@@ -163,7 +164,8 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
     const customer = france?.customerSiren && !amounts.customer.registration
       ? { ...amounts.customer, registration: france.customerSiren } : amounts.customer;
     const doc: FiscalDocument = {
-      ...amounts, customer, format, ...(france ? { france } : {}), number: seriesFor(config).format(position.next),
+      ...amounts, customer, format, brand: credit?.original.brand ?? brandSnapshot(config.brand),
+      ...(france ? { france } : {}), number: seriesFor(config).format(position.next),
       ...(euro ? { euro } : {}),
       issuedAt: Math.max(Math.floor(Date.now() / 1000), position.previous),
       test: config.test, seller: credit?.original.seller ?? config.seller,
