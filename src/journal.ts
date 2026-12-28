@@ -96,7 +96,7 @@ export async function salesJournal(config: FiscalLedger, start: number, end: num
       SELECT d.number,d.original_number,s.status,
         CASE WHEN d.currency='eur' THEN d.net ELSE CAST(json_extract(d.snapshot,'$.euro.net') AS SIGNED) END AS net,
         CASE WHEN d.currency='eur' THEN d.vat ELSE CAST(json_extract(d.snapshot,'$.euro.vat') AS SIGNED) END AS vat
-      FROM fiscal_documents d LEFT JOIN fiscal_settlements s ON s.number=d.number
+      FROM fiscal_documents d JOIN fiscal_document_state s ON s.number=d.number
       WHERE d.issued_at>=? AND d.issued_at<? AND ${testFlag(config.db, "d.")}=? AND d.number BETWEEN ? AND ?
     )
     SELECT coalesce(min(number),0) AS first,coalesce(max(number),0) AS last,
@@ -121,7 +121,7 @@ export async function salesJournal(config: FiscalLedger, start: number, end: num
     while (cursor < last) {
       const { results } = await config.db.prepare(
         `SELECT d.number,d.snapshot,d.provider,d.invoice_ref,d.source,d.event_ref,d.sha256,s.status
-         FROM fiscal_documents d LEFT JOIN fiscal_settlements s ON s.number=d.number
+         FROM fiscal_documents d JOIN fiscal_document_state s ON s.number=d.number
          WHERE d.number>? AND d.number<=? AND d.issued_at>=? AND d.issued_at<?
            AND ${testFlag(config.db, "d.")}=? ORDER BY d.number LIMIT 100`,
       ).bind(cursor, last, start, end, test).all<Entry>();
@@ -225,7 +225,7 @@ export async function euVatQuarterCsv(config: FiscalLedger, quarter: string, thr
        AND d.number BETWEEN ? AND ?
        AND ${testFlag(db, "d.")}=? AND ${testFlag(db, "sale.")}=?
        AND ${scheme} IN ('small_seller','oss')
-       AND NOT EXISTS (SELECT 1 FROM fiscal_settlements WHERE number IN (sale.number,d.number) AND status='void')
+       AND NOT EXISTS (SELECT 1 FROM fiscal_document_state WHERE number=sale.number AND status='void')
     ), items AS (
      SELECT original_point,scheme,customer_country,vat_country,currency,prior,${lines}
      WHERE currency='eur' OR scheme='oss'

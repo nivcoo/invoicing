@@ -38,16 +38,10 @@ CREATE TABLE fiscal_documents (
      OR (original_number IS NOT NULL AND gross<0 AND net<=0 AND vat<=0 AND source<>invoice_ref))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
 $$
-CREATE TABLE fiscal_balances (
+CREATE TABLE fiscal_document_state (
   number BIGINT PRIMARY KEY,
-  account_id VARCHAR(255) NOT NULL,
-  provider VARCHAR(63) NOT NULL,
-  invoice_ref VARCHAR(512) NOT NULL,
-  currency VARCHAR(3) NOT NULL,
-  tax_point BIGINT NOT NULL,
-  euro_rate LONGTEXT,
-  net BIGINT NOT NULL CHECK(net>=0),
-  vat BIGINT NOT NULL CHECK(vat>=0),
+  status VARCHAR(13) CHECK(CAST(status AS BINARY) IN ('paid','void','uncollectible')),
+  completed_at BIGINT CHECK(completed_at>0),
   FOREIGN KEY(number) REFERENCES fiscal_documents(number)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
 $$
@@ -104,25 +98,25 @@ BEGIN
   ) THEN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid fiscal euro amounts';
   END IF;
+
+  IF NEW.original_number IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM fiscal_documents i
+    LEFT JOIN fiscal_documents c ON c.original_number=i.number
+    WHERE i.number=NEW.original_number AND i.original_number IS NULL
+      AND i.account_id=NEW.account_id AND i.provider=NEW.provider AND i.invoice_ref=NEW.invoice_ref
+      AND i.currency=NEW.currency AND i.tax_point<=NEW.tax_point
+      AND CAST(JSON_EXTRACT(i.snapshot,'$.euro.rate') AS BINARY) <=> CAST(JSON_EXTRACT(NEW.snapshot,'$.euro.rate') AS BINARY)
+    GROUP BY i.number,i.net,i.vat
+    HAVING i.net+NEW.net+COALESCE(SUM(c.net),0)>=0 AND i.vat+NEW.vat+COALESCE(SUM(c.vat),0)>=0
+  ) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid fiscal credit';
+  END IF;
 END
 $$
 CREATE TRIGGER fiscal_record AFTER INSERT ON fiscal_documents FOR EACH ROW
 BEGIN
   UPDATE fiscal_series SET last_number=NEW.number,issued_at=NEW.issued_at WHERE id=1;
-  IF NEW.original_number IS NULL THEN
-    INSERT INTO fiscal_balances(number,account_id,provider,invoice_ref,currency,tax_point,euro_rate,net,vat)
-    VALUES(NEW.number,NEW.account_id,NEW.provider,NEW.invoice_ref,NEW.currency,NEW.tax_point,
-      JSON_EXTRACT(NEW.snapshot,'$.euro.rate'),NEW.net,NEW.vat);
-  ELSE
-    UPDATE fiscal_balances SET net=net+NEW.net,vat=vat+NEW.vat
-      WHERE number=NEW.original_number AND account_id=NEW.account_id AND provider=NEW.provider
-        AND invoice_ref=NEW.invoice_ref AND currency=NEW.currency AND tax_point<=NEW.tax_point
-        AND CAST(euro_rate AS BINARY) <=> CAST(CAST(JSON_EXTRACT(NEW.snapshot,'$.euro.rate') AS CHAR CHARACTER SET utf8mb4) AS BINARY)
-        AND net>=-NEW.net AND vat>=-NEW.vat;
-    IF ROW_COUNT()<>1 THEN
-      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid fiscal credit';
-    END IF;
-  END IF;
+  INSERT INTO fiscal_document_state(number) VALUES(NEW.number);
 END
 $$
 CREATE TRIGGER fiscal_no_update BEFORE UPDATE ON fiscal_documents FOR EACH ROW
@@ -131,22 +125,24 @@ $$
 CREATE TRIGGER fiscal_no_delete BEFORE DELETE ON fiscal_documents FOR EACH ROW
 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Fiscal documents are immutable'
 $$
+CREATE TRIGGER fiscal_state_update BEFORE UPDATE ON fiscal_document_state FOR EACH ROW
+BEGIN
+  IF NOT (NEW.number <=> OLD.number) OR (OLD.completed_at IS NOT NULL AND NOT (NEW.completed_at <=> OLD.completed_at))
+     OR (NOT (NEW.status <=> OLD.status) AND (
+       NEW.status IS NULL OR (OLD.status IS NOT NULL AND OLD.status<>'uncollectible')
+       OR NOT EXISTS (SELECT 1 FROM fiscal_documents WHERE number=NEW.number AND original_number IS NULL)
+     )) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Invalid fiscal document transition';
+  END IF;
+END
+$$
+CREATE TRIGGER fiscal_state_delete BEFORE DELETE ON fiscal_document_state FOR EACH ROW
+SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Fiscal document state cannot be deleted'
+$$
 CREATE TABLE fiscal_ecb_publications (
   day CHAR(10) PRIMARY KEY,
   published_at BIGINT NOT NULL,
   usd VARCHAR(16) NOT NULL CHECK(CAST(usd AS DECIMAL(16,8))>0),
   gbp VARCHAR(16) NOT NULL CHECK(CAST(gbp AS DECIMAL(16,8))>0),
   CHECK(day=CAST(DATE_ADD(DATE '1970-01-01',INTERVAL FLOOR(published_at/86400) DAY) AS CHAR))
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
-$$
-CREATE TABLE fiscal_delivery (
-  number BIGINT PRIMARY KEY,
-  completed_at BIGINT NOT NULL,
-  FOREIGN KEY(number) REFERENCES fiscal_documents(number)
-) ENGINE=InnoDB
-$$
-CREATE TABLE fiscal_settlements (
-  number BIGINT PRIMARY KEY,
-  status VARCHAR(13) NOT NULL CHECK(status IN ('paid','void','uncollectible')),
-  FOREIGN KEY(number) REFERENCES fiscal_documents(number)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin

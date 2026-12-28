@@ -1,6 +1,6 @@
 # @nivcoo/invoicing
 
-Le module émet des factures et des avoirs pour les ventes de biens, de services ou les deux. Il conserve les PDF et les données de chaque pièce dans un registre SQL et fournit un journal mensuel CSV. Utiliser l’[API JavaScript](#émettre-une-facture-et-un-avoir-sans-stripe) ou la [commande JSON](#ligne-de-commande-et-laravel) depuis PHP, Laravel ou tout autre langage capable de lancer un processus.
+Le module émet des factures et des avoirs pour les ventes de biens, de services ou les deux. Il conserve les PDF et les données de chaque pièce dans un registre SQL et fournit un journal mensuel CSV. Le même moteur sert [Laravel](#laravel), [Node.js](#émettre-une-facture-et-un-avoir-sans-stripe), [Cloudflare Workers](#cloudflare-d1-et-r2) et la [ligne de commande](#ligne-de-commande). Un [module de calcul](#react-et-navigateur) fonctionne aussi dans le navigateur.
 
 Les deux profils acceptent l’euro. Un émetteur bulgare peut aussi facturer en dollars américains ou en livres sterling avec un seul taux de TVA par pièce. Utiliser `eur`, `usd` ou `gbp` et saisir les montants dans la devise facturée. Pour une vente en devise étrangère, le registre fige le cours de référence de la BCE à l’exigibilité et les montants HT et TVA en euros. Un avoir reprend le cours de la facture initiale. En cas d’indisponibilité du cours, l’émission s’interrompt avant la numérotation.
 
@@ -8,7 +8,87 @@ Pour la Bulgarie, programmer `collectEuroPublication(db, nowSeconds)` après 17 
 
 L’application peut émettre les documents directement depuis ses commandes, quel que soit le moyen de paiement. L’[adaptateur Stripe](#adaptateur-stripe-facultatif) est facultatif. L’application reste responsable des paiements, des remboursements, du choix du régime fiscal, des autorisations et des notifications.
 
-## Installation
+## Laravel
+
+Installer le paquet dans une application Laravel 12 ou 13 avec son pilote PDO. Prévoir Node.js sur le serveur web et les workers de file d’attente (versions testées 24.14 et 26.13). Composer fournit le moteur compilé, les polices et le pilote JavaScript MySQL. Aucune installation npm ni compilation dans l’application. Si Node est absent du `PATH` du service, définir `INVOICING_NODE` avec le chemin de l’exécutable.
+
+```sh
+composer require nivcoo/laravel-invoicing:^2.0
+```
+
+Le fournisseur de services charge la configuration et les migrations automatiquement. Pour les personnaliser dans l’application, publier l’un ou les deux fichiers avant la première migration. Conserver le nom de la migration publiée pour éviter une seconde exécution.
+
+```sh
+php artisan vendor:publish --tag=invoicing-config
+php artisan vendor:publish --tag=invoicing-migrations
+```
+
+Ajouter un logo PNG dans `resources/images/invoice-logo.png` ou donner le chemin absolu d’un PNG ou SVG de confiance dans `INVOICING_LOGO`. Exemple de configuration de test dans `.env` avec un vendeur fictif.
+
+```dotenv
+INVOICING_TEST=true
+INVOICING_PROVIDER=boutique
+INVOICING_FIRST_NUMBER=1
+INVOICING_SELLER_NAME="Exemple Ltd"
+INVOICING_SELLER_ADDRESS="1 Test St, Sofia"
+INVOICING_SELLER_COUNTRY=BG
+INVOICING_SELLER_REGISTRATION="000000000"
+INVOICING_SELLER_VAT_ID=BG000000000
+INVOICING_BRAND=Exemple
+INVOICING_FOOTER=exemple.test
+INVOICING_LANGUAGE=fr
+```
+
+La connexion Laravel par défaut convient si elle utilise un fichier SQLite, MySQL ou MariaDB, sans préfixe de tables et avec un seul serveur d’écriture. `INVOICING_CONNECTION` sélectionne une autre connexion déclarée dans `config/database.php`. Les tables métier peuvent partager cette base. En production, choisir un registre neuf, `INVOICING_TEST=false` et un stockage persistant pour `INVOICING_ARCHIVE` (par défaut `storage/app/private/invoices`). Pour un serveur MySQL distant, activer `INVOICING_MYSQL_TLS=true`. Le moteur reprend aussi le certificat CA configuré sur la connexion PDO.
+
+```sh
+php artisan migrate
+php artisan invoicing:check
+```
+
+Lancer l’émission dans un job après validation de la transaction métier (`afterCommit()`). Le moteur utilise sa propre connexion. Injecter `Nivcoo\Invoicing\Invoicing` ou utiliser la façade. Les champs suivent le [contrat des commandes](#ligne-de-commande). Conserver le numéro affiché sous forme de chaîne, zéros initiaux compris.
+
+```php
+use Nivcoo\Invoicing\Facades\Invoicing;
+
+$invoice = Invoicing::invoice([
+    'accountId' => 42, 'invoiceRef' => 'commande-42', 'eventRef' => 'vente-7',
+    'taxPoint' => 1782864000, 'currency' => 'eur', 'taxReason' => 'standard',
+    'customer' => ['name' => 'Client Exemple', 'address' => '2 Test St, Sofia', 'country' => 'BG'],
+    'lines' => [[
+        'kind' => 'services', 'description' => 'Hébergement', 'quantity' => 1,
+        'unitGross' => 1200, 'rate' => 20,
+    ]],
+    'totals' => ['net' => 1000, 'vat' => 200, 'gross' => 1200],
+]);
+Invoicing::settle(42, 'commande-42', 'paid');
+$pdf = Invoicing::pdf(42, $invoice['number']);
+$credit = Invoicing::credit([
+    'accountId' => 42, 'invoiceRef' => 'commande-42', 'eventRef' => 'remboursement-3',
+    'source' => 'avoir-3', 'taxPoint' => 1782950400, 'amount' => 1200, 'reason' => 'Annulation',
+]);
+```
+
+Dans un contrôleur, déduire le compte de l’utilisateur autorisé puis utiliser `Invoicing::history($accountId)` ou `return Invoicing::download($accountId, $number);`. Pour obtenir les octets par référence de vente, appeler `Invoicing::invoicePdf($accountId, $invoiceRef)`. Les erreurs remontent sous forme de `Nivcoo\Invoicing\InvoicingException`. Rejouer une opération interrompue avec les mêmes références.
+
+Le modèle Eloquent `Nivcoo\Invoicing\Models\FiscalDocument` permet la consultation en lecture seule. La clé SQL `number` est la position dans la série. Le numéro imprimé figure dans `snapshot['number']`. Pour les listes, sélectionner uniquement les colonnes utiles afin d’éviter la lecture des PDF.
+
+```php
+use Nivcoo\Invoicing\Models\FiscalDocument;
+
+$invoices = FiscalDocument::forAccount($accountId)->invoices()
+    ->latest('number')->paginate(20, ['number', 'invoice_ref', 'issued_at', 'gross', 'currency']);
+```
+
+`creditNotes()` filtre les avoirs. Les relations `original` et `credits` relient les pièces. Réserver les exports à la comptabilité et programmer la collecte des cours si nécessaire.
+
+```sh
+php artisan invoicing:journal 2026-09 > ventes.csv
+php artisan invoicing:vat 2026-Q3 > tva.csv
+php artisan invoicing:collect-rates
+```
+
+## JavaScript et TypeScript
 
 Le paquet fournit des modules ES et leurs types TypeScript. Les exemples utilisent Node.js 26.
 
@@ -20,11 +100,22 @@ npm install @nivcoo/invoicing
 
 **Une série, un seul registre.** Réserver une base et une archive privées à chaque combinaison entreprise, série et environnement. Valider la série avec la comptabilité et centraliser l’émission des produits qui la partagent. Dans une application multi-entreprises, choisir la connexion, le vendeur, le logo et l’archive côté serveur. Les identifiants client, de vente et d’avoir doivent rester distincts entre produits partageant un registre.
 
-Initialiser une seule fois sur une base neuve. La commande `init` et les fonctions `initializeSqlite` et `initializeMysql` fixent l’immatriculation et le pays de l’émetteur, le mode de test et la série. Les déclencheurs SQL protègent la chronologie, la continuité et la référence à la pièce d’origine. Ils interdisent de modifier ou de supprimer les documents émis. Les avoirs et les factures se suivent dans la même série. Conserver les bases SQLite et D1 existantes sans réappliquer le schéma.
+Initialiser une seule fois sur une base sans registre. Choisir la migration Laravel, la commande `init` ou une fonction `initializeSqlite` ou `initializeMysql`. Elles fixent l’immatriculation et le pays de l’émetteur, le mode de test et la série. Les déclencheurs SQL protègent la chronologie, la continuité et la référence à la pièce d’origine. Ils interdisent de modifier ou de supprimer les documents émis. Les avoirs et les factures se suivent dans la même série.
+
+Le registre sépare les pièces et PDF immuables (`fiscal_documents`), le suivi du règlement et de la livraison (`fiscal_document_state`), la série (`fiscal_series`) et les publications de change (`fiscal_ecb_publications`). D1 fixe la série dans le schéma et la première pièce. Seul l’adaptateur Stripe ajoute des curseurs de rapprochement. Laravel refuse d’annuler la migration d’un registre non vide. Une reconstruction complète telle que `migrate:fresh` détruit les données.
+
+### Passage de la version 1 à la version 2
+
+**Le schéma change.** Sauvegarder la base et l’archive, tester la reprise sur une copie et suspendre les écritures avant la bascule. Ne jamais relancer `init` sur un registre existant.
+
+1. Préparer un registre v2 séparé avec les mêmes émetteur, mode, série, premier numéro et prestataires.
+2. Recopier les colonnes insérables de `fiscal_documents` dans l’ordre des numéros, PDF, empreintes et instantanés inclus. Les déclencheurs créent l’état de chaque pièce et mettent à jour le compteur MySQL.
+3. Renseigner `fiscal_document_state.status` depuis `fiscal_settlements.status` et `completed_at` depuis `fiscal_delivery.completed_at` par numéro. Conserver les valeurs absentes à `NULL`. Recopier les publications BCE et les éventuels curseurs Stripe.
+4. Comparer les numéros, les états, les totaux, les empreintes des PDF et les journaux avant de basculer. Garder l’ancien registre en lecture seule.
 
 ### MySQL et MariaDB
 
-Installer le pilote uniquement pour ces moteurs. Les tests d’intégration couvrent MySQL 8.4 et MariaDB 10.11 avec InnoDB, `utf8mb4` et `JSON_TABLE`.
+Pour le paquet npm, installer le pilote uniquement pour ces moteurs. Les tests d’intégration couvrent MySQL 8.4 et MariaDB 10.11 avec InnoDB, `utf8mb4` et `JSON_TABLE`.
 
 ```sh
 npm install @nivcoo/invoicing mysql2@^3.27.0
@@ -43,13 +134,13 @@ await initializeMysql(pool, config);
 
 Pour le rapprochement de l’adaptateur Stripe, fournir `{ stripe: true }` en troisième argument. Prévoir les droits de création de tables, de clés étrangères et de déclencheurs pour l’installation. Le DDL MySQL valide implicitement ses opérations. Une erreur pendant l’installation nécessite de contrôler le schéma avant toute émission. La ligne de série est créée en dernier. Garder les droits d’administration hors du processus de facturation courant.
 
-## Ligne de commande et Laravel
+## Ligne de commande
 
-Utiliser Node 26 à l’exécution et installer le paquet dans les dépendances de production. La commande `invoicing` reçoit un objet JSON sur l’entrée standard. Elle écrit un résultat JSON sur la sortie standard ou un objet `{"error":"…"}` sur la sortie d’erreur avec un code de sortie non nul.
+Pour les intégrations hors Laravel, installer le paquet npm dans les dépendances de production. La commande `invoicing` reçoit un objet JSON sur l’entrée standard. Elle écrit un résultat JSON sur la sortie standard ou un objet `{"error":"…"}` sur la sortie d’erreur avec un code de sortie non nul.
 
 Définir `INVOICING_DATABASE_URL` dans l’environnement du processus. Donner un chemin SQLite privé, une URL `file:` ou une URL `mysql://utilisateur:mot-de-passe@hote:3306/base` pour les deux serveurs SQL. Encoder les caractères spéciaux des identifiants dans l’URL, sans paramètres ni fragment. Pour une connexion distante, activer `INVOICING_MYSQL_TLS=true` avec un certificat reconnu.
 
-Enregistrer cette vente de test dans `vente.json`. Le champ `config` est commun à toutes les commandes. En production, renseigner `config.test` à `false` et fournir le chemin absolu d’une archive privée durable dans `config.archive`. Le SVG doit venir de la configuration de confiance.
+Utiliser `INVOICING_MYSQL_CA` pour le chemin d’un certificat CA privé ou `INVOICING_MYSQL_SOCKET` pour un socket local. Enregistrer cette vente de test dans `vente.json`. Le champ `config` est commun à toutes les commandes. En production, renseigner `config.test` à `false` et fournir le chemin absolu d’une archive privée durable dans `config.archive`. Fournir un logo de confiance dans `brand.png` en base64 ou dans `brand.svg` en texte.
 
 ```json
 {
@@ -84,6 +175,8 @@ export INVOICING_DATABASE_URL="$PWD/test.sqlite"
 | Commande | Données en plus de `config` | Résultat |
 | --- | --- | --- |
 | `init` | Aucune, à exécuter une fois | `{ok: true}` |
+| `check` | Aucune, vérifie la série, le logo et l’accès à l’archive | `{ok: true}` |
+| `schema` | `driver` parmi `sqlite`, `mysql` ou `mariadb`. Génère le schéma sans connexion. | `statements` et `seed` avec `sql` et `bindings` |
 | `invoice` | Voir la vente ci-dessus. `totals` contrôle les montants attendus. Omettre `status` pour une facture ouverte. Pour la France, ajouter `france` avec les [mentions françaises](#mentions-françaises). | Document numéroté |
 | `credit` | `accountId`, `invoiceRef` de la facture, `eventRef`, `source`, `taxPoint`, `amount` TTC positif, `reason` et éventuellement `vat` et `allocations` | Avoir lié à la facture |
 | `settle` | `accountId`, `invoiceRef`, `status` parmi `paid`, `void` ou `uncollectible` | `{ok: true}` |
@@ -92,25 +185,7 @@ export INVOICING_DATABASE_URL="$PWD/test.sqlite"
 | `journal`, `vat` | `month` comme `2026-09` ou `quarter` comme `2026-Q3` respectivement | `{csv}` |
 | `collect-rates` | Aucune | `{ok: true}` |
 
-### Exemple Laravel
-
-Appeler la commande depuis un job exécuté après validation de la transaction métier. Définir les clés `invoicing.database_url` et `invoicing.mysql_tls` dans la configuration Laravel. Utiliser un tableau d’arguments et transmettre les données par le flux d’entrée.
-
-```php
-use Illuminate\Support\Facades\Process;
-
-$result = Process::path(base_path())
-    ->env([
-        'INVOICING_DATABASE_URL' => config('invoicing.database_url'),
-        'INVOICING_MYSQL_TLS' => config('invoicing.mysql_tls') ? 'true' : 'false',
-    ])
-    ->input(json_encode($payload, JSON_THROW_ON_ERROR))
-    ->timeout(60)
-    ->run(['node', base_path('node_modules/@nivcoo/invoicing/dist/cli.js'), 'invoice'])
-    ->throw();
-
-$document = json_decode($result->output(), true, flags: JSON_THROW_ON_ERROR);
-```
+### Intégration des paiements
 
 Avec Cashier ou un autre système de paiement, conserver les achats, les abonnements et la vérification des événements dans l’application. Émettre une pièce par vente avec une référence stable, y compris pour un achat invité ou un paiement réparti entre solde et carte. Attribuer une référence distincte à chaque renouvellement et renseigner `start` et `end` sur ses lignes. Une remise et l’utilisation d’un moyen de paiement ont des effets différents sur les lignes. Utiliser les totaux de vente vérifiés par l’application.
 
@@ -195,6 +270,17 @@ sqlite.close();
 
 Les deux carnets coûtent 24,00 € TTC avant la remise de 2,40 €. La personnalisation ajoute 5,00 € HT. La facture totalise **23,00 € HT, 4,60 € de TVA et 27,60 € TTC**. Le retour d’un carnet produit un avoir de **−10,80 € TTC**, dont −1,80 € de TVA. L’application effectue le remboursement séparément.
 
+### React et navigateur
+
+Importer les calculs seuls dans le panier. Le serveur doit retrouver les prix, les remises et les taux autorisés, puis recalculer la vente avant l’émission. Garder les accès SQL et les fichiers privés sur le serveur.
+
+```ts
+import { priceLine, invoiceTotals } from "@nivcoo/invoicing/pricing";
+
+const line = priceLine({ kind: "goods", description: "Carnet", quantity: 2, unitGross: 1200, rate: 20 });
+const total = invoiceTotals([line]);
+```
+
 ### Prix, remises et dates
 
 - `priceLine` accepte une quantité entière positive, une description, une catégorie `goods` ou `services` et un taux en pourcentage avec deux décimales au plus, par exemple `5.5`. Préciser l’unité de mesure dans `unit` si nécessaire. Les prix, les remises et les totaux sont des centimes entiers et doivent rester dans la plage des entiers sûrs de JavaScript.
@@ -260,7 +346,7 @@ Ajouter dans `mentions` les précisions propres au secteur ou au produit, notamm
 
 La langue de l’émetteur figure en premier. `languageFor(country, préférence)` sélectionne la traduction parmi les 20 langues de `translationLanguages`, par exemple `bg-fr`, `fr-en` ou `fr` seul. `documentFormat` accepte `pageSize` (`A4` ou `Letter`), `dateFormat` (`dmy` ou `iso`) et cinq couleurs `#RRGGBB` pour `accent`, `ink`, `muted`, `rule` et `paper`. Le format est fixé à l’émission et repris sur l’avoir.
 
-`pdfAssets(svg, languages?: string[])` renvoie `fonts`, `scripts` et `wordmark` pour `FiscalBrand`. Le logo est un PNG en base64, avec `logoWidth` de 1 à 180 et `logoHeight` de 1 à 34 points. Les polices Noto incluses sont limitées aux caractères des traductions. Pour les noms et adresses libres, fournir au besoin une police plus complète dans `scripts`.
+`pdfAssets(logo, languages?: string[])` accepte les octets d’un PNG ou un SVG en texte et renvoie `fonts`, `scripts` et `wordmark` pour `FiscalBrand`. Seul le rendu SVG charge WebAssembly. Le logo obtenu est un PNG en base64, avec `logoWidth` de 1 à 180 et `logoHeight` de 1 à 34 points. Les polices Noto incluses sont limitées aux caractères des traductions. Pour les noms et adresses libres, fournir au besoin une police plus complète dans `scripts`.
 
 Pour `fiscalHistory(config, accountId, cursor?)`, `fiscalInvoiceNumber(config, accountId, invoiceRef)` et `readDocumentPdf(config, accountId, number)`, déduire le compte de la session autorisée. La recherche par référence tient compte du prestataire. L’historique couvre tous les prestataires du compte. Servir les PDF en privé sans mise en cache.
 

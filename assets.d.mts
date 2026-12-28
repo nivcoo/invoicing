@@ -1,5 +1,5 @@
-export function pdfAssets(brandSvg: string, languages?: readonly string[]): Promise<{
+export function pdfAssets(logo: string | Uint8Array, languages?: readonly string[]): Promise<{
   fonts: string[]; scripts: Record<string, string>; wordmark: string;
 }>;
-export function pdfAssetSource(brandSvg: string, languages?: readonly string[]): Promise<string>;
-export function buildPdfAssets(brandSvg: string, target: string, languages?: readonly string[]): Promise<void>;
+export function pdfAssetSource(logo: string | Uint8Array, languages?: readonly string[]): Promise<string>;
+export function buildPdfAssets(logo: string | Uint8Array, target: string, languages?: readonly string[]): Promise<void>;

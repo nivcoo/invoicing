@@ -1,4 +1,7 @@
 node_modules/
+vendor/
+composer.lock
+.phpunit.cache/
 dist/
 *.tgz
 *.log

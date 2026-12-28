@@ -1,0 +1,43 @@
+{
+    "name": "nivcoo/laravel-invoicing",
+    "description": "Invoice and credit note issuance, PDF archives and sales journals for Laravel, powered by @nivcoo/invoicing.",
+    "type": "library",
+    "license": "proprietary",
+    "keywords": ["laravel", "invoicing", "pdf", "credit-notes"],
+    "homepage": "https://github.com/nivcoo/invoicing",
+    "require": {
+        "php": "^8.2",
+        "ext-pdo": "*",
+        "illuminate/console": "^12.0 || ^13.0",
+        "illuminate/database": "^12.0 || ^13.0",
+        "illuminate/http": "^12.0 || ^13.0",
+        "illuminate/process": "^12.0 || ^13.0",
+        "illuminate/support": "^12.0 || ^13.0"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^10.0 || ^11.0",
+        "phpunit/phpunit": "^11.5 || ^12.5 || ^13.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Nivcoo\\Invoicing\\": "laravel/src/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Nivcoo\\Invoicing\\InvoicingServiceProvider"
+            ]
+        }
+    },
+    "scripts": {
+        "test": "phpunit laravel/tests"
+    },
+    "archive": {
+        "exclude": [
+            "/.github", "/.gitignore", "/.gitattributes", "/src", "/test", "/laravel/tests",
+            "/node_modules", "/dist", "/vendor", "/*.tgz", "/*.mjs", "/*.mts", "/tsconfig*.json",
+            "/package.json", "/pnpm*.yaml", "/composer.lock", "/fonts/subset.py", "/.phpunit*"
+        ]
+    }
+}

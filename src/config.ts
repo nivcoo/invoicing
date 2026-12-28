@@ -51,26 +51,34 @@ export function fiscalPosition(config: FiscalLedger, number: string) {
   return position;
 }
 
+const latestState = "coalesce((SELECT max(number) FROM fiscal_document_state),0)";
+const latestDocument = "coalesce((SELECT max(number) FROM fiscal_documents),0)";
+
+export async function verifyBoundSeries(config: FiscalLedger, writing: boolean) {
+  const { db, firstNumber, seller, test } = config;
+  const { lastNumber, format } = seriesFor(config);
+  const row = await db.prepare(
+    `SELECT first_number,limit_number,first_label,seller_country,seller_registration,test_mode
+       FROM fiscal_series WHERE id=1 AND ${latestDocument}=${latestState}`,
+  ).bind().first<{
+    first_number: number; limit_number: number; first_label: string;
+    seller_country: string; seller_registration: string; test_mode: number;
+  }>();
+  if (!row || row.first_number !== firstNumber || row.limit_number !== lastNumber || row.first_label !== format(firstNumber) ||
+      row.seller_country !== seller.country || row.seller_registration !== seller.registration ||
+      (writing && row.test_mode !== Number(test)))
+    throw new Error("Fiscal series mismatch");
+  return lastNumber;
+}
+
 export async function verifySeries(config: FiscalLedger, writing = false) {
   const { db, firstNumber, seller, provider } = config;
   if (typeof provider !== "string" || !/^[a-z][a-z0-9_-]{0,62}$/.test(provider))
     throw new Error("Invalid fiscal provider");
+  if (db.dialect === "mysql") return verifyBoundSeries(config, writing);
   const { lastNumber, format } = seriesFor(config);
-  if (db.dialect === "mysql") {
-    const row = await db.prepare(
-      "SELECT first_number,limit_number,first_label,seller_country,seller_registration,test_mode FROM fiscal_series WHERE id=1",
-    ).bind().first<{
-      first_number: number; limit_number: number; first_label: string;
-      seller_country: string; seller_registration: string; test_mode: number;
-    }>();
-    if (!row || row.first_number !== firstNumber || row.limit_number !== lastNumber || row.first_label !== format(firstNumber) ||
-        row.seller_country !== seller.country || row.seller_registration !== seller.registration ||
-        (writing && row.test_mode !== Number(config.test)))
-      throw new Error("Fiscal series mismatch");
-    return lastNumber;
-  }
   const row = await db.prepare(
-    `SELECT coalesce((SELECT max(number) FROM fiscal_documents),0) AS through,
+    `SELECT ${latestDocument} AS through, ${latestState} AS lastState,
         coalesce((SELECT min(number) FROM fiscal_documents),?1)=?1
         AND NOT EXISTS (SELECT 1 FROM fiscal_documents WHERE number=?1
           AND (json_extract(snapshot,'$.seller.country') IS NOT ?2
@@ -78,7 +86,8 @@ export async function verifySeries(config: FiscalLedger, writing = false) {
             OR json_extract(snapshot,'$.number') IS NOT ?4
             OR (?5 IS NOT NULL AND json_extract(snapshot,'$.test') IS NOT ?5))) AS valid`,
   ).bind(firstNumber, seller.country, seller.registration, format(firstNumber),
-    writing ? Number(config.test) : null).first<{ valid: number; through: number }>();
-  if (!row || row.valid !== 1 || row.through > lastNumber) throw new Error("Fiscal series mismatch");
+    writing ? Number(config.test) : null).first<{ valid: number; through: number; lastState: number }>();
+  if (!row || row.valid !== 1 || row.through !== row.lastState || row.through > lastNumber)
+    throw new Error("Fiscal series mismatch");
   return writing ? lastNumber : row.through;
 }

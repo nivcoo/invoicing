@@ -4,7 +4,7 @@ import { invoiceSeries } from "./numbering.mjs";
 
 export async function invoiceSchema(firstNumber, country = "BG", numbering) {
   const { lastNumber, lead, minDigits } = invoiceSeries(country, firstNumber, numbering);
-  const sql = await readFile(new URL("./schema.sql", import.meta.url), "utf8");
+  const sql = await readFile(new URL(import.meta.invoicingRuntime ? "../schema.sql" : "./schema.sql", import.meta.url), "utf8");
   // Only validated alphanumerics, hyphens and integers enter these SQL expressions.
   const label = (field) => (lead ? "'" + lead + "' || " : "") + (String(firstNumber).length >= minDigits
     ? "CAST(" + field + " AS TEXT)" : "printf('%0" + minDigits + "d'," + field + ")");
@@ -14,5 +14,5 @@ export async function invoiceSchema(firstNumber, country = "BG", numbering) {
 }
 
 export async function stripeSchema() {
-  return readFile(new URL("./stripe.sql", import.meta.url), "utf8");
+  return readFile(new URL(import.meta.invoicingRuntime ? "../stripe.sql" : "./stripe.sql", import.meta.url), "utf8");
 }

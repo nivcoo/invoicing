@@ -3,7 +3,7 @@ import { Types, type Pool, type ResultSetHeader, type RowDataPacket } from "mysq
 import { seriesFor, seriesIdentity, type FiscalSeries } from "./config.js";
 import type { InvoiceDatabase } from "./database.js";
 
-export async function initializeMysql(pool: Pool, series: FiscalSeries, options: { stripe?: boolean } = {}) {
+export async function mysqlSchema(series: FiscalSeries, options: { stripe?: boolean } = {}) {
   const { firstNumber } = series;
   const identity = seriesIdentity(series);
   const { lastNumber, lead, minDigits } = seriesFor(series);
@@ -17,11 +17,20 @@ export async function initializeMysql(pool: Pool, series: FiscalSeries, options:
     const scans = await readFile(new URL("../mysql-stripe.sql", import.meta.url), "utf8");
     statements.push(...scans.split(/^\$\$\s*$/m));
   }
-  for (const statement of statements) await pool.query(statement.trim());
-  await pool.execute(
-    `INSERT INTO fiscal_series(id,first_number,limit_number,first_label,seller_country,seller_registration,test_mode,last_number,issued_at)
-     VALUES(1,?,?,?,?,?,?,?,0)`, [...identity, firstNumber - 1],
-  );
+  return {
+    statements: statements.map(statement => statement.trim()),
+    seed: {
+      sql: `INSERT INTO fiscal_series(id,first_number,limit_number,first_label,seller_country,seller_registration,test_mode,last_number,issued_at)
+            VALUES(1,?,?,?,?,?,?,?,0)`,
+      bindings: [...identity, firstNumber - 1],
+    },
+  };
+}
+
+export async function initializeMysql(pool: Pool, series: FiscalSeries, options: { stripe?: boolean } = {}) {
+  const { statements, seed } = await mysqlSchema(series, options);
+  for (const statement of statements) await pool.query(statement);
+  await pool.execute(seed.sql, seed.bindings);
 }
 
 export function mysqlDatabase(pool: Pool): InvoiceDatabase {

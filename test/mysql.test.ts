@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import test from "node:test";
-import { createConnection, createPool, type Pool } from "mysql2/promise";
+import { createConnection, createPool, type Pool, type PoolConnection } from "mysql2/promise";
 import type Stripe from "stripe";
 import { pdfAssets } from "../assets.mjs";
 import {
   euVatQuarterCsv, fiscalHistory, fiscalInvoiceNumber, invoiceTotals, issueCredit, issueInvoice, priceLine,
-  readDocumentPdf, salesJournal, settleInvoice, type FiscalAmounts, type Invoicing,
+  readDocumentPdf, salesJournal, settleInvoice, type FiscalAmounts, type FiscalDocument, type Invoicing,
 } from "../src/index.js";
 import { initializeMysql, mysqlDatabase } from "../src/mysql.js";
 import { reconcileFiscalPage } from "../src/stripe/index.js";
@@ -32,6 +32,16 @@ test("MySQL and MariaDB keep a consistent ledger under concurrent issuance", { s
     await admin.query("DROP DATABASE " + database);
   }
 });
+
+function insertCredit(db: Pool | PoolConnection, credit: FiscalDocument, provider = "demo") {
+  return db.execute(
+    `INSERT INTO fiscal_documents(number,account_id,provider,source,invoice_ref,event_ref,original_number,
+      issued_at,tax_point,currency,net,vat,gross,snapshot,pdf,sha256)
+     VALUES(?,'buyer',?,'direct','usd','evt_direct',?,?,?,?,?,?,?,?,x'01',REPEAT('a',64))`,
+    [credit.number, provider, credit.original!.number, credit.issuedAt, credit.taxPoint, credit.currency,
+      credit.net, credit.vat, credit.gross, JSON.stringify(credit)],
+  );
+}
 
 async function exerciseLedger(pool: Pool) {
   const firstNumber = 3000000001;
@@ -74,6 +84,15 @@ async function exerciseLedger(pool: Pool) {
   await assert.rejects(refund("extra", 1), /Invalid fiscal credit/);
   await assert.rejects(pool.execute("UPDATE fiscal_documents SET event_ref='changed' WHERE number=?", [sale.number]), /immutable/);
   await assert.rejects(pool.execute("DELETE FROM fiscal_documents WHERE number=?", [balance.number]), /immutable/);
+  const transition = /Invalid fiscal document transition/;
+  const change = (number: string, assignment: string) =>
+    pool.execute("UPDATE fiscal_document_state SET " + assignment + " WHERE number=?", [number]);
+  await assert.rejects(change(sale.number, "status=NULL"), transition);
+  await assert.rejects(change(sale.number, "status='void'"), transition);
+  await assert.rejects(change(balance.number, "status='paid'"), transition);
+  await assert.rejects(change(sale.number, "completed_at=NULL"), transition);
+  await assert.rejects(change(sale.number, "completed_at=completed_at+1"), transition);
+  await assert.rejects(pool.execute("DELETE FROM fiscal_document_state WHERE number=?", [sale.number]), /cannot be deleted/);
 
   const pdf = await readDocumentPdf(config, account.id, sale.number);
   assert.ok(pdf);
@@ -97,10 +116,29 @@ async function exerciseLedger(pool: Pool) {
     source, amount: 600, taxPoint: Date.UTC(2026, 9, 15, 12) / 1000, reason: "Refund",
   });
   const first = await refundHalf("usd_partial");
-  const last = await refundHalf("usd_balance");
-  assert.ok(first.euro && last.euro);
-  for (const field of ["net", "vat"] as const)
-    assert.equal(usd.euro[field] + first.euro[field] + last.euro[field], 0);
+  assert.ok(first.euro);
+  const next = { ...first, number: String(Number(first.number) + 1) };
+  const wrongRate = { ...first.euro, rate: { ...rate, unitsPerEuro: "1.3000" } };
+  const invalid = /Invalid fiscal credit/;
+  await assert.rejects(insertCredit(pool, next, "other"), invalid);
+  await assert.rejects(insertCredit(pool, { ...next, euro: wrongRate }), invalid);
+  await assert.rejects(insertCredit(pool, { ...next, net: -501, vat: -99 }), invalid);
+  await assert.rejects(insertCredit(pool, { ...next, net: -499, vat: -101 }), invalid);
+
+  const concurrent = await pool.getConnection();
+  try {
+    await concurrent.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    await concurrent.query("START TRANSACTION WITH CONSISTENT SNAPSHOT");
+    const last = await refundHalf("usd_balance");
+    assert.ok(last.euro);
+    for (const field of ["net", "vat"] as const)
+      assert.equal(usd.euro[field] + first.euro[field] + last.euro[field], 0);
+    const extra = { ...last, number: String(Number(last.number) + 1) };
+    await assert.rejects(insertCredit(concurrent, extra), invalid);
+  } finally {
+    await concurrent.rollback();
+    concurrent.release();
+  }
 
   async function vatRows(quarter: string) {
     const stream = await euVatQuarterCsv(config, quarter);
@@ -113,6 +151,10 @@ async function exerciseLedger(pool: Pool) {
   assert.deepEqual(await vatRows("2026-Q4"), [
     "test;2026-Q4;credit_note;2026-Q3;small_seller;FR;BG;20;EUR;-8,33;-1,67;-10,00",
   ]);
+  await settleInvoice(config, account.id, "other", "uncollectible");
+  await assert.rejects(change(other.number, "status=NULL"), transition);
+  await settleInvoice(config, account.id, "other", "void");
+  await assert.rejects(change(other.number, "status='paid'"), transition);
 
   const stripe = { ...config, provider: "stripe" as const, acceptsPrices: async () => true };
   await issueInvoice(stripe, account, "evt_paid", "in_paid", amounts);

@@ -71,9 +71,9 @@ export async function reconcileFiscalPage(
       : "SELECT key AS idx,value FROM json_each(?)";
     const pending = await config.db.prepare(
       `SELECT idx FROM (${ids}) candidates
-        WHERE NOT EXISTS(SELECT 1 FROM fiscal_documents d JOIN fiscal_delivery f ON d.number=f.number
-          WHERE d.provider=? AND d.source=candidates.value AND (d.original_number IS NOT NULL OR
-            EXISTS(SELECT 1 FROM fiscal_settlements s WHERE s.number=d.number)))
+        WHERE NOT EXISTS(SELECT 1 FROM fiscal_documents d JOIN fiscal_document_state s ON d.number=s.number
+          WHERE d.provider=? AND d.source=candidates.value AND s.completed_at IS NOT NULL
+            AND (d.original_number IS NOT NULL OR s.status IS NOT NULL))
         ORDER BY idx DESC`,
     ).bind(JSON.stringify(candidates.map((item) => item.id)), config.provider).all<{ idx: number }>();
     if (pending.results.length) await enqueue(stripe, pending.results.map(({ idx }) => candidates[idx]));

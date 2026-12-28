@@ -22,7 +22,7 @@ export async function fiscalHistory(config: FiscalLedger, accountId: string, cur
   const scope = `d.account_id=${identifier(config.db)} AND d.number>=? AND d.number<? AND ${testFlag(config.db, "d.")}=?`;
   const { results } = await config.db.prepare(
     `SELECT d.number,d.original_number,d.issued_at,d.gross,d.currency,d.provider,d.invoice_ref,s.status
-     FROM fiscal_documents d LEFT JOIN fiscal_settlements s ON s.number=d.number
+     FROM fiscal_documents d JOIN fiscal_document_state s ON s.number=d.number
      WHERE ${scope}
      ORDER BY d.number DESC LIMIT ? OFFSET ?`,
   ).bind(accountId, config.firstNumber, Math.min(before, lastNumber + 1), Number(config.test), limit + 1, offset).all<HistoryRow>();
@@ -59,18 +59,14 @@ export async function settleInvoice(config: FiscalLedger, accountId: string, inv
   const number = await fiscalInvoiceNumber(config, accountId, invoiceRef);
   if (!number) throw new Error("Invoice not found");
   await recordSettlement(config, number, status);
-  const saved = await config.db.prepare("SELECT status FROM fiscal_settlements WHERE number=?")
+  const saved = await config.db.prepare("SELECT status FROM fiscal_document_state WHERE number=?")
     .bind(fiscalPosition(config, number)).first<string>("status");
   if (saved !== status) throw new Error("Conflicting invoice settlement");
 }
 
 export async function recordSettlement(config: FiscalLedger, number: string, status: Settlement) {
   if (!["paid", "void", "uncollectible"].includes(status)) throw new Error("Invalid settlement status");
-  const conflict = config.db.dialect === "mysql"
-    ? "ON DUPLICATE KEY UPDATE status=IF(status='uncollectible',?,status)"
-    : `ON CONFLICT(number) DO UPDATE SET status=excluded.status
-       WHERE fiscal_settlements.status='uncollectible' AND excluded.status<>'uncollectible'`;
-  const query = config.db.prepare(`INSERT INTO fiscal_settlements(number,status) VALUES(?,?) ${conflict}`);
-  const position = fiscalPosition(config, number);
-  await (config.db.dialect === "mysql" ? query.bind(position, status, status) : query.bind(position, status)).run();
+  await config.db.prepare(
+    "UPDATE fiscal_document_state SET status=? WHERE number=? AND (status IS NULL OR status='uncollectible')",
+  ).bind(status, fiscalPosition(config, number)).run();
 }

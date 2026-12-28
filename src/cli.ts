@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-import { access } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdir, readFile, stat } from "node:fs/promises";
 import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { filesystemArchive } from "./filesystem.js";
 import { translationLanguage } from "./format.js";
-import { initializeSqlite, sqliteDatabase } from "./sqlite.js";
+import { initializeSqlite, sqliteDatabase, sqliteSchema } from "./sqlite.js";
+import { verifyBoundSeries } from "./config.js";
 import { supportsCurrency } from "./model.js";
 import {
   collectEuroPublication, documentFormat, euVatQuarterCsv, existingDocument, fiscalHistory, fiscalInvoiceNumber,
@@ -112,21 +114,36 @@ function formatFor(options: Input, country: string) {
 }
 
 async function documentBrand(value: unknown, language: DocumentFormat["language"]) {
-  const { name, footer, svg, logoWidth, logoHeight } = object(value);
+  const { name, footer, png, svg, logoWidth, logoHeight } = object(value);
+  if ((svg === undefined) === (png === undefined)) throw new RequestError("Expected either brand.png or brand.svg");
+  const logo = png === undefined ? text(svg, "brand.svg") : Buffer.from(text(png, "brand.png"), "base64");
   const { pdfAssets } = await import("../assets.mjs");
   return {
     name: text(name, "brand.name"), footer: text(footer, "brand.footer"),
     logoWidth: logoWidth as number | undefined, logoHeight: logoHeight as number | undefined,
-    ...await pdfAssets(text(svg, "brand.svg"), [translationLanguage(language) ?? "fr"]),
+    ...await pdfAssets(logo, [translationLanguage(language) ?? "fr"]),
   };
 }
 
 async function execute(command: string, input: Input, db: InvoiceDatabase, base: ReturnType<typeof settings>) {
+  const config = { ...base, db };
+  if (command === "check") {
+    const options = object(input.config);
+    const format = formatFor(options, base.seller.country);
+    await documentBrand(options.brand, format.language);
+    await verifyBoundSeries(config, true);
+    if (!base.test || options.archive !== undefined) {
+      const directory = text(options.archive, "archive");
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      if (!(await stat(directory)).isDirectory()) throw new RequestError("Invalid archive directory");
+      await access(directory, constants.W_OK);
+    }
+    return { ok: true };
+  }
   if (command === "collect-rates") {
     await collectEuroPublication(db, Math.floor(Date.now() / 1000));
     return { ok: true };
   }
-  const config = { ...base, db };
   if (command === "journal" || command === "vat") {
     const stream = command === "journal" ? await salesJournalCsv(config, text(input.month, "month"))
       : await euVatQuarterCsv(config, text(input.quarter, "quarter"));
@@ -196,11 +213,17 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
 
 async function main() {
   const command = process.argv[2];
-  const commands = ["init", "invoice", "credit", "settle", "history", "pdf", "journal", "vat", "collect-rates"];
+  const commands = ["schema", "init", "check", "invoice", "credit", "settle", "history", "pdf", "journal", "vat", "collect-rates"];
   if (process.argv.length !== 3 || !commands.includes(command))
     throw new RequestError("Expected one of " + commands.join(", "));
   const input = object(await json(process.stdin));
   const base = settings(input.config);
+  if (command === "schema") {
+    if (input.driver === "sqlite") return sqliteSchema(base);
+    if (input.driver !== "mysql" && input.driver !== "mariadb") throw new RequestError("Unsupported database driver");
+    const { mysqlSchema } = await import("./mysql.js");
+    return mysqlSchema(base);
+  }
   const url = text(process.env.INVOICING_DATABASE_URL, "INVOICING_DATABASE_URL");
   if (url.startsWith("mysql://")) {
     const dsn = new URL(url);
@@ -212,9 +235,10 @@ async function main() {
       throw new RequestError("Install mysql2 to use MySQL or MariaDB");
     });
     const { mysqlDatabase, initializeMysql } = await import("./mysql.js");
+    const ca = process.env.INVOICING_MYSQL_CA;
     const pool = createPool({
-      uri: url, timezone: "Z",
-      ssl: tls === "true" ? { rejectUnauthorized: true, verifyIdentity: true } : undefined,
+      uri: url, timezone: "Z", socketPath: process.env.INVOICING_MYSQL_SOCKET || undefined,
+      ssl: tls === "true" || ca ? { rejectUnauthorized: true, verifyIdentity: true, ca: ca ? await readFile(ca) : undefined } : undefined,
     });
     try {
       if (command === "init") {

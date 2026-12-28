@@ -57,7 +57,7 @@ async function ledger(t: TestContext) {
        VALUES(?,'buyer','demo',?,?,'event',?,?,?,?,?,?,?,?,x'01',?)`,
     ).run(number, (original ? "re_" : "in_") + number, "in_" + (original ?? number), original ?? null,
       issuedAt, taxPoint, snapshot.currency, net, vat, gross, JSON.stringify(snapshot), "a".repeat(64));
-    if (status) sqlite.prepare("INSERT INTO fiscal_settlements VALUES(?,?)").run(number, status);
+    if (status) sqlite.prepare("UPDATE fiscal_document_state SET status=? WHERE number=?").run(status, number);
     return number;
   }
   return { config, record };

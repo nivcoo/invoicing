@@ -51,8 +51,53 @@ async function ledger(t: TestContext, firstNumber: number, country = "BG", numbe
     lines: [{ description: "Peak", kind: "services" as const, quantity: 1, start: null, end: null, rate: 20, net: 1000, vat: 200, gross: 1200 }],
   };
   const issue = (target = config, source = "in_sale") => issueInvoice(target, account, "evt_sale", source, amounts);
-  return { config, account, notices, taxPoint, issue, amounts };
+  return { sqlite, config, account, notices, taxPoint, issue, amounts };
 }
+
+test("issuance requires a migrated ledger before allocating a number", async t => {
+  const { sqlite, issue } = await ledger(t, 1);
+  sqlite.exec("DROP TRIGGER fiscal_state_create; DROP TABLE fiscal_document_state");
+  await assert.rejects(issue(), /fiscal_document_state/);
+  assert.equal(sqlite.prepare("SELECT count(*) AS total FROM fiscal_documents").get()?.total, 0);
+});
+
+test("SQLite keeps document contents immutable and allows only forward settlement and delivery transitions", async t => {
+  const { sqlite, config, account, issue, taxPoint } = await ledger(t, 3000000001);
+  await assert.rejects(issue({ ...config, async notify() { throw new Error("Offline"); } }), /Offline/);
+  const complete = sqlite.prepare("UPDATE fiscal_document_state SET completed_at=? WHERE number=?");
+  const settle = sqlite.prepare("UPDATE fiscal_document_state SET status=? WHERE number=?");
+  const number = config.firstNumber;
+  const state = sqlite.prepare("SELECT status,completed_at FROM fiscal_document_state WHERE number=?");
+  assert.deepEqual({ ...state.get(number) }, { status: null, completed_at: null });
+  assert.throws(() => complete.run(0, number), /CHECK/);
+  const invoice = await issue();
+  assert.equal(state.get(number)?.completed_at, taxPoint);
+  complete.run(taxPoint, number);
+  assert.throws(() => complete.run(null, number), /transition/);
+  assert.throws(() => complete.run(taxPoint + 1, number), /transition/);
+  assert.throws(() => settle.run("invalid", number), /CHECK/);
+  settle.run("uncollectible", number);
+  assert.throws(() => settle.run(null, number), /transition/);
+  settle.run("paid", number);
+  settle.run("paid", number);
+  assert.throws(() => settle.run("void", number), /transition/);
+  assert.throws(() => settle.run(null, number), /transition/);
+
+  await issue(config, "in_void");
+  settle.run("uncollectible", number + 1);
+  settle.run("void", number + 1);
+  assert.throws(() => settle.run("paid", number + 1), /transition/);
+  await issueCredit(config, account, "refund", "in_sale", invoice, {
+    amount: 1200, source: "re_sale", taxPoint, reason: "Refund",
+  });
+  assert.throws(() => settle.run("paid", number + 2), /transition/);
+  assert.throws(() => sqlite.exec("UPDATE fiscal_document_state SET rowid=rowid+5"), /transition/);
+  assert.throws(() => sqlite.exec("DELETE FROM fiscal_document_state"), /cannot be deleted/);
+  assert.throws(() => sqlite.prepare("INSERT OR REPLACE INTO fiscal_document_state(number) VALUES(?)").run(number), /initial/);
+  assert.deepEqual({ ...state.get(number) }, { status: "paid", completed_at: taxPoint });
+  assert.throws(() => sqlite.exec("UPDATE fiscal_documents SET event_ref='changed'"), /immutable/);
+  assert.throws(() => sqlite.exec("DELETE FROM fiscal_documents"), /immutable/);
+});
 
 test("foreign sales freeze one ECB rate and reverse the exact EUR totals across partial credits", async (t) => {
   const { config, account, amounts, taxPoint, issue } = await ledger(t, 3000000001);

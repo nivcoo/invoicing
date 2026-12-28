@@ -68,16 +68,18 @@ export async function readDocumentPdf(config: FiscalLedger, accountId: string, n
 async function deliver(config: Invoicing, account: FiscalAccount, doc: FiscalDocument) {
   const number = doc.number;
   const position = fiscalPosition(config, number);
-  if (await config.db.prepare("SELECT 1 FROM fiscal_delivery WHERE number=?").bind(position).first()) return;
+  const state = await config.db.prepare("SELECT completed_at FROM fiscal_document_state WHERE number=?")
+    .bind(position).first<{ completed_at: number | null }>();
+  if (!state) throw new Error("Missing fiscal document state");
+  if (state.completed_at !== null) return;
   if (config.archive) {
     const stored = await storedPdf(config, account.id, position);
     if (!stored) throw new Error("Missing fiscal document");
     await config.archive.store(number, stored.pdf, stored.sha256);
   }
   await config.notify?.(account, number, doc);
-  const conflict = config.db.dialect === "mysql" ? "ON DUPLICATE KEY UPDATE number=number" : "ON CONFLICT(number) DO NOTHING";
-  await config.db.prepare(`INSERT INTO fiscal_delivery(number,completed_at) VALUES(?,?) ${conflict}`)
-    .bind(position, Math.floor(Date.now() / 1000)).run();
+  await config.db.prepare("UPDATE fiscal_document_state SET completed_at=? WHERE number=? AND completed_at IS NULL")
+    .bind(Math.floor(Date.now() / 1000), position).run();
 }
 
 async function creditedLines(config: Invoicing, original: string, next: number) {

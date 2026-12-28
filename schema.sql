@@ -73,12 +73,36 @@ CREATE TABLE fiscal_ecb_publications (
   gbp TEXT NOT NULL CHECK (CAST(gbp AS REAL) > 0)
 ) STRICT;
 
-CREATE TABLE fiscal_delivery (
+CREATE TABLE fiscal_document_state (
   number INTEGER PRIMARY KEY REFERENCES fiscal_documents(number),
-  completed_at INTEGER NOT NULL
+  status TEXT CHECK(status IN ('paid','void','uncollectible')),
+  completed_at INTEGER CHECK(completed_at>0)
 ) STRICT;
 
-CREATE TABLE fiscal_settlements (
-  number INTEGER PRIMARY KEY REFERENCES fiscal_documents(number),
-  status TEXT NOT NULL CHECK(status IN ('paid','void','uncollectible'))
-) STRICT;
+CREATE TRIGGER fiscal_state_create AFTER INSERT ON fiscal_documents
+BEGIN
+  INSERT INTO fiscal_document_state(number) VALUES(NEW.number);
+END;
+
+CREATE TRIGGER fiscal_state_insert BEFORE INSERT ON fiscal_document_state
+WHEN NEW.status IS NOT NULL OR NEW.completed_at IS NOT NULL
+  OR EXISTS(SELECT 1 FROM fiscal_document_state WHERE number=NEW.number)
+BEGIN
+  SELECT RAISE(ABORT,'Invalid initial fiscal document state');
+END;
+
+CREATE TRIGGER fiscal_state_update BEFORE UPDATE ON fiscal_document_state
+WHEN NEW.number<>OLD.number
+  OR (OLD.completed_at IS NOT NULL AND NEW.completed_at IS NOT OLD.completed_at)
+  OR (OLD.status IS NOT NULL AND NEW.status IS NOT OLD.status
+      AND (OLD.status<>'uncollectible' OR NEW.status IS NULL))
+  OR (NEW.status IS NOT NULL AND NEW.status IS NOT OLD.status AND EXISTS(
+    SELECT 1 FROM fiscal_documents WHERE number=NEW.number AND original_number IS NOT NULL))
+BEGIN
+  SELECT RAISE(ABORT,'Invalid fiscal document transition');
+END;
+
+CREATE TRIGGER fiscal_state_delete BEFORE DELETE ON fiscal_document_state
+BEGIN
+  SELECT RAISE(ABORT,'Fiscal document state cannot be deleted');
+END;
