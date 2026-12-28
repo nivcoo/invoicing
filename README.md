@@ -356,6 +356,14 @@ Avec les mêmes droits, `euVatQuarterCsv(config, "2026-Q3")` regroupe les servic
 
 Chaque taux de TVA a sa propre ligne dans le CSV. Additionner les lignes d’une pièce pour retrouver ses totaux. Importer les numéros comme du texte pour conserver les zéros initiaux.
 
+## Publier une version
+
+Le dépôt produit les deux paquets depuis les mêmes sources. Après une modification du moteur, exécuter `pnpm run runtime` et inclure les fichiers générés de `runtime/` dans le commit. La CI reconstruit ces fichiers et contrôle leur contenu, les tests et l’archive npm.
+
+1. Mettre à jour `version` dans `package.json`, pousser sur `main` et attendre la réussite du [workflow](https://github.com/nivcoo/invoicing/actions/workflows/publish.yml).
+2. Créer sur ce commit un tag stable `vX.Y.Z` correspondant à la version et pousser le tag. Packagist suit les branches et les tags via son webhook. GitHub Actions publie l’archive npm après vérification, avec l’identité OIDC de l’environnement `npm`.
+3. Vérifier la version sur [npm](https://www.npmjs.com/package/@nivcoo/invoicing) et [Packagist](https://packagist.org/packages/nivcoo/laravel-invoicing) avant de mettre à jour les applications.
+
 ## Adaptateur Stripe facultatif
 
 Le sous-module `@nivcoo/invoicing/stripe` est livré avec le paquet. Installer le SDK Stripe uniquement pour cette intégration.
