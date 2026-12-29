@@ -103,7 +103,13 @@ export interface CreditAllocation {
   quantity?: number;
 }
 
+export interface HistoricalInvoice {
+  reference: string;
+  issuedAt: number;
+}
+
 export interface FiscalDocument extends FiscalAmounts {
+  historical?: HistoricalInvoice;
   euro?: { rate: EuroRate; net: number; vat: number };
   format?: DocumentFormat;
   france?: FrenchTerms;

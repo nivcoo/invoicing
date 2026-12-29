@@ -62,9 +62,14 @@ async function exerciseLedger(pool: Pool) {
     taxPoint, taxReason: "standard", euConsumerVat: { scheme: "small_seller", country: "BG" },
     currency: "eur", lines, ...invoiceTotals(lines),
   };
-  const issue = (ref: string) => issueInvoice(config, account, "evt_" + ref, ref, amounts);
+  const issuedAt = Math.floor(Date.now() / 1000) - 86400;
+  const issue = (ref: string) => issueInvoice(config, account, "evt_" + ref, ref, amounts, { reference: ref, issuedAt });
   const [sale, replay, other] = await Promise.all([issue("sale"), issue("sale"), issue("other")]);
   assert.deepEqual(replay, sale);
+  assert.equal(sale.issuedAt, issuedAt);
+  assert.equal(other.historical?.reference, "other");
+  await assert.rejects(issueInvoice(config, account, "evt_old", "old", amounts,
+    { reference: "old", issuedAt: issuedAt - 1 }), /precedes/);
   assert.deepEqual([sale.number, other.number].sort(), ["3000000001", "3000000002"]);
   assert.equal(await fiscalInvoiceNumber(config, account.id, "sale"), sale.number);
   await settleInvoice(config, account.id, "sale", "paid");

@@ -155,6 +155,9 @@ test("invalid inputs do not consume a number or leak credentials and customer da
   call("invoice", { ...invoice, totals: { ...invoice.totals, vat: 210 } }, false);
   call("invoice", { ...invoice, lines: [{ ...line, unitNet: Number.MAX_SAFE_INTEGER + 1 }] }, false);
   call("invoice", { ...invoice, status: "invalid" }, false);
+  call("invoice", { ...invoice, issuedAt: taxPoint }, false);
+  call("invoice", { ...invoice, historical: { issuedAt: taxPoint } }, false);
+  call("invoice", { ...invoice, historical: { reference: "order-1", issuedAt: taxPoint, importedAt: taxPoint } }, false);
   call("history", { config, accountId, offset: -1 }, false);
   call("credit", { config, accountId, invoiceRef, eventRef: "refund", taxPoint, source: "credit-1" }, false);
   run("mysql://user:secret@localhost/shop?debug=true", "init", { config }, false);

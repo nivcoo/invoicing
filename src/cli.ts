@@ -14,7 +14,7 @@ import {
   collectEuroPublication, documentFormat, euVatQuarterCsv, existingDocument, fiscalHistory, fiscalInvoiceNumber,
   invoiceSeries, invoiceTotals,
   issueCredit, issueInvoice, languageFor, priceLine, readDocumentPdf, salesJournalCsv, settleInvoice,
-  type CreditAllocation, type DocumentFormat, type FiscalAmounts, type FiscalParty, type FrenchTerms, type InvoiceDatabase,
+  type CreditAllocation, type DocumentFormat, type FiscalAmounts, type FiscalParty, type FrenchTerms, type HistoricalInvoice, type InvoiceDatabase,
   type FiscalBrand, type InvoiceNumbering, type Invoicing, type PriceLineInput,
 } from "./index.js";
 
@@ -221,11 +221,14 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
   const account = { id: accountId };
   const event = identifier(input.eventRef, "eventRef");
   const taxPoint = integer(input.taxPoint, "taxPoint");
+  if (input.issuedAt !== undefined || (command === "credit" && input.historical !== undefined))
+    throw new RequestError("Invalid invoice date override");
   const options = object(input.config);
   const country = base.seller.country;
   const archive = config.test && options.archive === undefined ? null : filesystemArchive(text(options.archive, "archive"), country);
   if (command === "invoice") {
     if (input.status !== undefined && input.status !== "paid") throw new RequestError("Invalid invoice status");
+    const historical = input.historical === undefined ? undefined : fields<HistoricalInvoice>(input.historical, ["reference", "issuedAt"]);
     const amounts = invoiceAmounts(input, country, taxPoint);
     const overrides = fields<Presentation>(input.presentation ?? {}, ["brand", "language", "name", "footer", "format"]);
     const selected = overrides.brand ?? input.brand;
@@ -238,7 +241,7 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
       "customerType", "customerSiren", "serviceAt", "customerBillingAddress", "sellerBillingAddress",
       "purchaseOrder", "dueAt", "earlyPaymentDiscount", "latePaymentRate",
     ]);
-    const document = await issueInvoice(issuance, account, event, invoice, amounts);
+    const document = await issueInvoice(issuance, account, event, invoice, amounts, historical);
     if (input.status === "paid") await settleInvoice(config, accountId, invoice, input.status);
     return document;
   }
@@ -312,6 +315,7 @@ async function main() {
 
 const publicErrors = new Set([
   "Fiscal brand mismatch", "Invalid fiscal brand", "Invalid fiscal logo dimensions",
+  "Invalid historical invoice", "Historical invoice precedes the last fiscal document",
   "Fiscal series mismatch", "Fiscal series exhausted", "Fiscal replay mismatch", "Fiscal document identity mismatch",
   "Fiscal credit origin mismatch", "Fiscal credit VAT mismatch", "Concurrent fiscal issuance", "Invalid fiscal credit",
   "Missing fiscal archive", "Conflicting invoice settlement", "Invoice not found", "Fiscal PDF integrity failure",

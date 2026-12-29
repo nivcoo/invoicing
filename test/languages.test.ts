@@ -41,6 +41,7 @@ test("localized invoices and credits retain the issuer language and render with 
     for (const code of translationLanguages) {
       for (const credit of [false, true]) {
         const doc = sample(country, code, credit);
+        if (!credit) doc.historical = { reference: "sale-1", issuedAt: time };
         const { primary, secondary } = documentLabels(doc.format!.language);
         const kind = credit ? "credit" : "invoice";
         const pdf = await PDFDocument.load(await renderDocument(doc, brand));

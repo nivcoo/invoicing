@@ -54,6 +54,52 @@ async function ledger(t: TestContext, firstNumber: number, country = "BG", numbe
   return { sqlite, config, account, notices, taxPoint, issue, amounts };
 }
 
+test("historical sales retain their issue dates and replay identities", async t => {
+  const { config, account, amounts, issue, taxPoint: now } = await ledger(t, 4000000001);
+  const issuedAt = Date.UTC(2025, 5, 30, 12) / 1000;
+  const historical = { reference: "sale-42", issuedAt };
+  const sale = { ...amounts, taxPoint: issuedAt - 60 };
+  const restore = (ref: string, date = issuedAt) =>
+    issueInvoice(config, account, "import_" + ref, ref, sale, { reference: ref, issuedAt: date });
+
+  for (const date of [0, -1, now + 1, issuedAt + 0.1])
+    await assert.rejects(restore("sale-42", date), /Invalid historical invoice/);
+  for (const reference of ["", " ", "sale\n42", "sale-42 ", "x".repeat(513)])
+    await assert.rejects(restore(reference), /Invalid historical invoice/);
+  const forged = { ...historical, override: true };
+  await assert.rejects(issueInvoice(config, account, "evt", "sale-42", sale, forged), /Invalid historical invoice/);
+
+  const first = await restore("sale-42");
+  assert.equal(first.number, "4000000001");
+  assert.equal(first.taxPoint, sale.taxPoint);
+  assert.equal(first.issuedAt, issuedAt);
+  assert.deepEqual(first.historical, historical);
+  const pdf = await readDocumentPdf(config, account.id, first.number);
+  assert.ok(pdf);
+  assert.equal((await PDFDocument.load(pdf)).getCreationDate()?.getTime(), issuedAt * 1000);
+  assert.equal((await restore("sale-43")).number, "4000000002");
+  await assert.rejects(restore("late", issuedAt - 1), /precedes/);
+  t.mock.timers.tick(60_000);
+  const current = await issue();
+  assert.equal(current.number, "4000000003");
+  assert.equal(current.issuedAt, now + 60);
+  assert.equal(current.historical, undefined);
+  assert.deepEqual(await restore("sale-42"), first);
+  await assert.rejects(restore("sale-42", issuedAt + 1), /replay/);
+  await assert.rejects(issueInvoice(config, account, "evt", "sale-42", sale, { ...historical, reference: "other" }), /replay/);
+  await assert.rejects(issueInvoice(config, account, "evt", "sale-42", amounts, historical), /replay/);
+  await assert.rejects(issueInvoice(config, account, "evt", "sale-42", sale), /replay/);
+  await assert.rejects(restore("in_sale"), /replay/);
+  const journal = await new Response(await salesJournalCsv(config, "2025-06")).text();
+  assert.match(journal, /invoice;4000000001/);
+  assert.doesNotMatch(journal, /invoice;4000000003/);
+  const credit = await issueCredit(config, account, "refund", "sale-42", first,
+    { source: "refund-42", amount: sale.gross, reason: "Refund", taxPoint: now });
+  assert.equal(credit.issuedAt, now + 60);
+  assert.equal(credit.historical, undefined);
+  assert.equal(credit.original?.issuedAt, issuedAt);
+});
+
 test("issuance requires a migrated ledger before allocating a number", async t => {
   const { sqlite, issue } = await ledger(t, 1);
   sqlite.exec("DROP TRIGGER fiscal_state_create; DROP TABLE fiscal_document_state");

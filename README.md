@@ -236,7 +236,7 @@ export INVOICING_DATABASE_URL="$PWD/test.sqlite"
 | `init` | Aucune, à exécuter une fois | `{ok: true}` |
 | `check` | Aucune, vérifie la série, le logo et l’accès à l’archive | `{ok: true}` |
 | `schema` | `driver` parmi `sqlite`, `mysql` ou `mariadb`. Génère le schéma sans connexion. | `statements` et `seed` avec `sql` et `bindings` |
-| `invoice` | Voir la vente ci-dessus. `totals` contrôle les montants attendus. Omettre `status` pour une facture ouverte. Pour la France, ajouter `france` avec les [mentions françaises](#mentions-françaises). | Document numéroté |
+| `invoice` | Voir la vente ci-dessus. `historical` est réservé à la [reprise de factures existantes](#reprise-de-factures-existantes). `totals` contrôle les montants attendus. Omettre `status` pour une facture ouverte. Pour la France, ajouter `france` avec les [mentions françaises](#mentions-françaises). | Document numéroté |
 | `credit` | `accountId`, `invoiceRef` de la facture, `eventRef`, `source`, `taxPoint`, `amount` TTC positif, `reason` et éventuellement `vat` et `allocations` | Avoir lié à la facture |
 | `settle` | `accountId`, `invoiceRef`, `status` parmi `paid`, `void` ou `uncollectible` | `{ok: true}` |
 | `history` | `accountId`, éventuellement `cursor` ou `limit` (1 à 100) et `offset` | `items`, `next` et, avec pagination explicite, `total` et `limit` |
@@ -351,7 +351,21 @@ const total = invoiceTotals([line]);
 - `priceLine` accepte une quantité entière positive, une description, une catégorie `goods` ou `services` et un taux en pourcentage avec deux décimales au plus, par exemple `5.5`. Préciser l’unité de mesure dans `unit` si nécessaire. Les prix, les remises et les totaux sont des centimes entiers et doivent rester dans la plage des entiers sûrs de JavaScript.
 - Choisir `unitNet` et éventuellement `discountNet` pour les prix HT, ou `unitGross` et `discountGross` pour les prix TTC. La remise porte sur la ligne entière. Elle ne peut pas dépasser le prix multiplié par la quantité.
 - Le calcul arrondit la TVA au centime le plus proche après remise, le demi-centime vers le haut. En TTC, la remise HT correspond à la différence des bases HT avant et après remise. `invoiceTotals(lines)` additionne les montants arrondis des lignes et renvoie `{ net, vat, gross }`. Une facture doit avoir un total TTC positif.
-- Fournir les dates en secondes Unix. `taxPoint` indique la date du fait générateur. Les champs facultatifs `start` et `end` délimitent la période de la ligne, fin exclue. Le registre attribue la date d’émission.
+- Fournir les dates en secondes Unix. `taxPoint` indique la date du fait générateur. Les champs facultatifs `start` et `end` délimitent la période de la ligne, fin exclue. Le registre attribue la date d’émission aux nouvelles ventes.
+
+### Reprise de factures existantes
+
+Réserver `historical` à une reprise d’opérations existantes. Vérifier l’éligibilité de chaque opération, sa date d’émission documentée et l’absence de double facturation. Faire valider la série et la reprise par la comptabilité. Ne jamais utiliser cette option pour antidater une nouvelle émission.
+
+Renseigner la référence stable de l’opération source et sa date d’émission justifiée en secondes Unix à la racine de la vente Laravel ou JSON. En JavaScript, passer cet objet en sixième argument de `issueInvoice`.
+
+```json
+{ "historical": { "reference": "vente-2025-0123", "issuedAt": 1751328000 } }
+```
+
+Importer les factures dans l’ordre chronologique avant de reprendre l’émission courante. Deux pièces peuvent partager la même seconde. Une date future ou antérieure à la dernière pièce du registre est refusée. Garder la même `invoiceRef`, le même `taxPoint` et le même objet `historical` lors d’une reprise.
+
+Chaque facture reçoit un numéro dans la série du registre. Sa date d’émission d’origine détermine sa place dans le journal. Le PDF indique la date d’émission d’origine et signale la reprise historique. La référence source reste dans l’instantané du registre. Les avoirs restent datés du jour de leur émission.
 
 ### Avoirs partiels ou complets
 

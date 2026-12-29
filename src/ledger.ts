@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { fiscalPosition, seriesFor, verifySeries, type FiscalAccount, type FiscalLedger, type Invoicing } from "./config.js";
-import { supportsCurrency, type CreditAllocation, type FiscalAmounts, type IssuedDocument } from "./model.js";
+import { supportsCurrency, type CreditAllocation, type FiscalAmounts, type HistoricalInvoice, type IssuedDocument } from "./model.js";
 import { loadEuroRate, toEuroMinor } from "./exchange.js";
 import { renderDocument } from "./pdf.js";
 import { brandSnapshot, creditBrand } from "./brand.js";
@@ -13,6 +13,7 @@ interface Issue {
   invoice: string;
   event: string;
   amounts: FiscalAmounts;
+  historical?: HistoricalInvoice;
 }
 
 export interface Adjustment {
@@ -109,6 +110,14 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
   if (!config.test && !config.archive) throw new Error("Missing fiscal archive");
   if (!credit && issue.amounts.lines.some((line) => line.originalLine !== undefined || line.returnedQuantity !== undefined))
     throw new Error("Invalid invoice line reference");
+  if (!credit && "historical" in issue.amounts) throw new Error("Invalid historical invoice");
+  const historical = issue.historical === undefined ? undefined : { ...issue.historical };
+  if (historical && (typeof historical.reference !== "string" ||
+      !historical.reference || historical.reference.trim() !== historical.reference || historical.reference.length > 512 ||
+      /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(historical.reference) ||
+      Object.keys(historical).length !== 2 || !Number.isSafeInteger(historical.issuedAt) ||
+      historical.issuedAt < 1 || historical.issuedAt > Math.floor(Date.now() / 1000)))
+    throw new Error("Invalid historical invoice");
   const lastNumber = await verifySeries(config, true);
   if (credit) {
     const original = await documentInSeries(config, account, issue.invoice, issue.invoice, lastNumber);
@@ -130,6 +139,8 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
     const prior = await documentInSeries(config, account, issue.source, issue.invoice, lastNumber);
     if (prior) {
       if (prior.brand.key !== config.brand.key || prior.currency !== issue.amounts.currency ||
+          prior.historical?.reference !== historical?.reference || prior.historical?.issuedAt !== historical?.issuedAt ||
+          (historical && prior.taxPoint !== issue.amounts.taxPoint) ||
           (!credit && (prior.net !== issue.amounts.net || prior.vat !== issue.amounts.vat)) ||
           prior.gross !== (credit ? -credit.adjustment.amount : issue.amounts.gross) ||
           (credit?.adjustment.vat !== undefined && prior.vat !== -credit.adjustment.vat) ||
@@ -140,6 +151,8 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
       return prior;
     }
     if (!position || position.next < config.firstNumber || position.next > lastNumber) throw new Error("Fiscal series exhausted");
+    if (historical && historical.issuedAt < position.previous)
+      throw new Error("Historical invoice precedes the last fiscal document");
     const amounts = credit ? creditAmounts(credit.original, position.credited, credit.adjustment.amount,
       credit.adjustment.taxPoint, {
         creditedVat: position.creditedVat,
@@ -167,7 +180,8 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
       ...amounts, customer, format, brand: credit ? credit.original.brand : brandSnapshot(config.brand),
       ...(france ? { france } : {}), number: seriesFor(config).format(position.next),
       ...(euro ? { euro } : {}),
-      issuedAt: Math.max(Math.floor(Date.now() / 1000), position.previous),
+      issuedAt: historical?.issuedAt ?? Math.max(Math.floor(Date.now() / 1000), position.previous),
+      ...(historical ? { historical } : {}),
       test: config.test, seller: credit?.original.seller ?? config.seller,
       original: credit ? {
         number: credit.original.number, issuedAt: credit.original.issuedAt, reason: credit.adjustment.reason,
@@ -216,8 +230,9 @@ async function insertDocument(config: Invoicing, account: FiscalAccount, issue: 
   return result.meta.changes > 0;
 }
 
-export function issueInvoice(config: Invoicing, account: FiscalAccount, event: string, invoice: string, amounts: FiscalAmounts) {
-  return persist(config, account, { event, source: invoice, invoice, amounts });
+export function issueInvoice(config: Invoicing, account: FiscalAccount, event: string, invoice: string,
+  amounts: FiscalAmounts, historical?: HistoricalInvoice) {
+  return persist(config, account, { event, source: invoice, invoice, amounts, historical });
 }
 
 export async function issueCredit(config: Invoicing, account: FiscalAccount, event: string, invoice: string,

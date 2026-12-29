@@ -79,6 +79,23 @@ final class InvoicingTest extends TestCase
         ]);
     }
 
+    public function test_historical_sales_keep_their_issue_date_and_source_reference(): void
+    {
+        $historical = ['reference' => 'sale-1', 'issuedAt' => 1748779200];
+        $options = ['historical' => $historical, 'taxPoint' => 1748779140];
+        $sale = $this->sale($options);
+        self::assertSame($historical['issuedAt'], $sale['issuedAt']);
+        self::assertSame($historical, $sale['historical']);
+        self::assertSame($sale, $this->sale($options));
+        self::assertSame($sale['issuedAt'], Invoicing::history(42)['items'][0]['date']);
+        $invoice = FiscalDocument::forAccount(42)->sole();
+        self::assertSame($sale['historical'], $invoice->snapshot['historical']);
+        self::assertSame($sale['issuedAt'], $invoice->issued_at->getTimestamp());
+        self::assertSame($options['taxPoint'], $invoice->tax_point->getTimestamp());
+        self::assertStringContainsString('0000000001', Invoicing::journal('2025-06'));
+        $this->assertThrows(fn () => $this->sale(), InvoicingException::class);
+    }
+
     public function test_sale_and_credit_share_the_same_archive_and_ledger(): void
     {
         $sale = $this->sale(['language' => 'fr']);
