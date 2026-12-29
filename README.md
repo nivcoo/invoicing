@@ -71,6 +71,17 @@ $credit = Invoicing::credit([
 
 Dans un contrôleur, déduire le compte de l’utilisateur autorisé puis utiliser `Invoicing::history($accountId)` ou `return Invoicing::download($accountId, $number);`. Pour obtenir les octets par référence de vente, appeler `Invoicing::invoicePdf($accountId, $invoiceRef)`. Les erreurs remontent sous forme de `Nivcoo\Invoicing\InvoicingException`. Rejouer une opération interrompue avec les mêmes références.
 
+Pour émettre plusieurs pièces à la suite, `Invoicing::batch()` réutilise le processus Node et sa connexion pendant le traitement. Les appels à `invoice()` et `credit()` restent synchrones. Chaque pièce garde son propre délai `INVOICING_TIMEOUT` et sa propre validation. La fermeture renvoie son résultat ou propage son exception. En cas d’interruption, les pièces déjà émises restent acquises. Reprendre à la première pièce sans confirmation avec les mêmes références.
+
+```php
+Invoicing::batch(function () use ($sales) {
+    foreach ($sales as $sale) {
+        $invoice = Invoicing::invoice($sale);
+        echo $invoice['number'], PHP_EOL;
+    }
+});
+```
+
 Le modèle Eloquent `Nivcoo\Invoicing\Models\FiscalDocument` permet la consultation en lecture seule. La clé SQL `number` est la position dans la série. Le numéro imprimé figure dans `snapshot['number']`. Pour les listes, sélectionner uniquement les colonnes utiles afin d’éviter la lecture des PDF.
 
 ```php
@@ -220,6 +231,8 @@ Pour le rapprochement de l’adaptateur Stripe, fournir `{ stripe: true }` en tr
 ## Ligne de commande
 
 Pour les intégrations hors Laravel, installer le paquet npm dans les dépendances de production. La commande `invoicing` reçoit un objet JSON sur l’entrée standard. Elle écrit un résultat JSON sur la sortie standard ou un objet `{"error":"…"}` sur la sortie d’erreur avec un code de sortie non nul.
+
+Pour réutiliser le moteur, lancer `invoicing batch`. Envoyer une ligne JSON par pièce, avec `command` égal à `invoice` ou `credit` et `input` contenant l’objet complet de la commande, configuration comprise. Attendre la ligne `{"result":…}` sur la sortie standard avant la pièce suivante. En cas d’erreur de traitement, le moteur écrit `{"error":"…"}` sur cette même sortie et s’arrête avec un code non nul. Fermer l’entrée standard à la fin du lot. Si le processus s’arrête sans réponse complète, vérifier le registre ou rejouer la même référence.
 
 Définir `INVOICING_DATABASE_URL` dans l’environnement du processus. Donner un chemin SQLite privé, une URL `file:` ou une URL `mysql://utilisateur:mot-de-passe@hote:3306/base` pour les deux serveurs SQL. Encoder les caractères spéciaux des identifiants dans l’URL, sans paramètres ni fragment. Pour une connexion distante, activer `INVOICING_MYSQL_TLS=true` avec un certificat reconnu.
 

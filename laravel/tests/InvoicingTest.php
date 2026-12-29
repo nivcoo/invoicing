@@ -9,6 +9,7 @@ use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Schema;
 use LogicException;
 use Nivcoo\Invoicing\Contracts\InvoicePresenter;
@@ -223,6 +224,49 @@ final class InvoicingTest extends TestCase
         self::assertFalse(FiscalDocument::forAccount(43)->exists());
         $this->expectException(InvoicingException::class);
         Invoicing::pdf(43, $sale['number']);
+    }
+
+    public function test_batch_stops_on_timeout_without_automatically_reissuing_a_document(): void
+    {
+        config(['invoicing.timeout' => 1]);
+        Process::fake(fn () => Process::describe()->output('{"result":{"number":"0000000001"}}')->runsFor(iterations: 2000));
+
+        $this->assertThrows(function () {
+            Invoicing::batch(function () {
+                self::assertSame('0000000001', $this->sale()['number']);
+                $this->credit();
+            });
+        }, InvoicingException::class, 'The invoicing engine timed out while issuing a document.');
+        Process::assertRanTimes(fn ($process) => $process->command[2] === 'batch', 1);
+    }
+
+    public function test_batch_reuses_the_scoped_engine_and_resumes_after_archive_failure(): void
+    {
+        $ledger = app(\Nivcoo\Invoicing\Invoicing::class);
+        $archive = config('invoicing.archive');
+        $this->assertThrows(function () use ($ledger) {
+            $ledger->batch(function () {
+                $this->sale();
+                config(['invoicing.archive' => $this->directory.'/logo.svg']);
+                $this->credit();
+            });
+        }, InvoicingException::class);
+        $states = DB::connection('ledger')->table('fiscal_document_state');
+        self::assertSame(2, $states->count());
+        self::assertNull((clone $states)->where('number', 2)->value('completed_at'));
+
+        config(['invoicing.archive' => $archive]);
+        $number = Invoicing::batch(function () {
+            self::assertSame('0000000001', $this->sale()['number']);
+            self::assertSame('0000000002', $this->credit()['number']);
+            $this->assertThrows(fn () => DB::connection('ledger')->transaction(fn () => $this->sale()), InvoicingException::class);
+
+            return $this->sale(['invoiceRef' => 'order-2', 'eventRef' => 'payment-2'])['number'];
+        });
+        self::assertSame('0000000003', $number);
+        self::assertSame(3, $states->whereNotNull('completed_at')->count());
+        self::assertStringEqualsFile($archive.'/0000000002.pdf', Invoicing::pdf(42, '0000000002'));
+        self::assertSame('0000000002', $this->credit()['number']);
     }
 
     public function test_presenter_runs_per_sale_and_an_explicit_presentation_takes_precedence(): void

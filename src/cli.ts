@@ -2,6 +2,7 @@
 import { constants } from "node:fs";
 import { access, lstat, mkdir, readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { filesystemArchive } from "./filesystem.js";
@@ -128,6 +129,24 @@ async function logoSource({ logo, png, svg }: Input) {
   return /\.svg$/i.test(path) ? bytes.toString("utf8") : bytes;
 }
 
+let cachedAssets: {
+  logo: string | Buffer;
+  language: string;
+  assets: Awaited<ReturnType<typeof import("../assets.mjs").pdfAssets>>;
+} | undefined;
+
+async function brandAssets(profile: Input, language: string) {
+  const logo = await logoSource(profile);
+  const cached = cachedAssets;
+  if (cached?.language === language && (cached.logo === logo ||
+      (Buffer.isBuffer(logo) && Buffer.isBuffer(cached.logo) && logo.equals(cached.logo))))
+    return cached.assets;
+  const { pdfAssets } = await import("../assets.mjs");
+  const assets = await pdfAssets(logo, [language]);
+  cachedAssets = { logo, language, assets };
+  return assets;
+}
+
 function profiles(options: Input) {
   return options.brands === undefined ? {} : object(options.brands);
 }
@@ -153,12 +172,11 @@ async function presentation(options: Input, country: string, overrides: Presenta
     language: overrides.language ?? profile.language ?? options.language,
     format: { ...formatOptions(options.format), ...formatOptions(profile.format), ...formatOptions(overrides.format) },
   }, country);
-  const { pdfAssets } = await import("../assets.mjs");
   const brand: FiscalBrand = {
     key, name: text(overrides.name ?? profile.name, "brand.name"), footer: text(overrides.footer ?? profile.footer, "brand.footer"),
     logoWidth: (profile.logoWidth ?? undefined) as number | undefined,
     logoHeight: (profile.logoHeight ?? undefined) as number | undefined,
-    ...await pdfAssets(await logoSource(profile), [translationLanguage(format.language) ?? "fr"]),
+    ...await brandAssets(profile, translationLanguage(format.language) ?? "fr"),
   };
   return { format, brand };
 }
@@ -293,11 +311,30 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
   });
 }
 
+async function batch(db: InvoiceDatabase) {
+  const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const line of lines) {
+    try {
+      const { command, input } = object(JSON.parse(line));
+      if (command !== "invoice" && command !== "credit") throw new RequestError("Invalid batch command");
+      const data = object(input);
+      const result = await execute(command, data, db, settings(data.config));
+      process.stdout.write(JSON.stringify({ result }) + "\n");
+    } catch (error) {
+      process.stdout.write(JSON.stringify({ error: errorMessage(error) }) + "\n");
+      process.exitCode = 1;
+      process.stdin.destroy();
+      return;
+    }
+  }
+}
+
 async function main() {
   const command = process.argv[2];
-  const commands = ["schema", "init", "check", "invoice", "credit", "settle", "history", "pdf", "journal", "vat", "collect-rates", "historical-rates"];
+  const commands = ["schema", "init", "check", "invoice", "credit", "batch", "settle", "history", "pdf", "journal", "vat", "collect-rates", "historical-rates"];
   if (process.argv.length !== 3 || !commands.includes(command))
     throw new RequestError("Expected one of " + commands.join(", "));
+  if (command === "batch") return withDatabase(null, batch);
   const input = object(await json(process.stdin));
   const base = settings(input.config);
   if (command === "schema") {
@@ -306,6 +343,10 @@ async function main() {
     const { mysqlSchema } = await import("./mysql.js");
     return mysqlSchema(base);
   }
+  return withDatabase(command === "init" ? base : null, db => execute(command, input, db, base));
+}
+
+async function withDatabase(init: ReturnType<typeof settings> | null, run: (db: InvoiceDatabase) => Promise<unknown>) {
   const url = text(process.env.INVOICING_DATABASE_URL, "INVOICING_DATABASE_URL");
   if (url.startsWith("mysql://")) {
     const dsn = new URL(url);
@@ -323,26 +364,26 @@ async function main() {
       ssl: tls === "true" || ca ? { rejectUnauthorized: true, verifyIdentity: true, ca: ca ? await readFile(ca) : undefined } : undefined,
     });
     try {
-      if (command === "init") {
-        await initializeMysql(pool, base);
+      if (init) {
+        await initializeMysql(pool, init);
         return { ok: true };
       }
-      return await execute(command, input, mysqlDatabase(pool), base);
+      return await run(mysqlDatabase(pool));
     } finally {
       await pool.end();
     }
   }
   const path = url.startsWith("file:") ? fileURLToPath(url) : url;
   if (path.includes("://") || path === ":memory:") throw new RequestError("Expected a SQLite path or MySQL URL");
-  if (command !== "init") await access(path);
+  if (!init) await access(path);
   const { DatabaseSync } = await import("node:sqlite");
   const sqlite = new DatabaseSync(path, { timeout: 5000 });
   try {
-    if (command === "init") {
-      await initializeSqlite(sqlite, base);
+    if (init) {
+      await initializeSqlite(sqlite, init);
       return { ok: true };
     }
-    return await execute(command, input, sqliteDatabase(sqlite), base);
+    return await run(sqliteDatabase(sqlite));
   } finally {
     sqlite.close();
   }
@@ -358,13 +399,16 @@ const publicErrors = new Set([
   "Missing fiscal archive", "Conflicting invoice settlement", "Invoice not found", "Fiscal PDF integrity failure",
 ]);
 
-try {
-  const result = await main();
-  process.stdout.write(JSON.stringify(result) + "\n");
-} catch (error) {
-  const message = error instanceof RequestError || (error instanceof Error &&
+function errorMessage(error: unknown) {
+  return error instanceof RequestError || (error instanceof Error &&
     (publicErrors.has(error.message) || /^Invalid ECB release for \d{4}-\d{2}-\d{2}$/.test(error.message))) ? error.message :
     error instanceof SyntaxError ? "Invalid JSON" : "Invoicing command failed";
-  process.stderr.write(JSON.stringify({ error: message }) + "\n");
+}
+
+try {
+  const result = await main();
+  if (result !== undefined) process.stdout.write(JSON.stringify(result) + "\n");
+} catch (error) {
+  process.stderr.write(JSON.stringify({ error: errorMessage(error) }) + "\n");
   process.exitCode = 1;
 }

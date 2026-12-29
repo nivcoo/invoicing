@@ -14,11 +14,28 @@ use Symfony\Component\Process\Exception\ExceptionInterface;
 
 final class Engine
 {
+    private ?IssuanceBatch $batch = null;
+
     public function __construct(
         private readonly Repository $config,
         private readonly DatabaseManager $database,
         private readonly Factory $process,
     ) {}
+
+    public function batch(callable $callback): mixed
+    {
+        if ($this->batch !== null) {
+            return $callback();
+        }
+
+        $batch = $this->batch = new IssuanceBatch($this->process);
+        try {
+            return $callback();
+        } finally {
+            $this->batch = null;
+            $batch->close();
+        }
+    }
 
     public function run(string $command, array $data = []): array
     {
@@ -42,11 +59,16 @@ final class Engine
             $data['accountId'] = (string) $data['accountId'];
         }
         $data['config'] = $this->settings($options, $command);
+        $runtime = [$options['node'], __DIR__.'/../../runtime/invoicing.mjs'];
         try {
+            if ($this->batch !== null && $options['timeout'] > 0 && in_array($command, ['invoice', 'credit'], true)) {
+                return $this->batch->run($runtime, $environment, $command, $data, $options['timeout']);
+            }
+
             $result = $this->process->timeout($options['timeout'])
                 ->env($environment)
                 ->input(json_encode($data, JSON_THROW_ON_ERROR))
-                ->run([$options['node'], __DIR__.'/../../runtime/invoicing.mjs', $command]);
+                ->run([...$runtime, $command]);
 
             if ($result->failed()) {
                 $message = json_decode($result->errorOutput(), true)['error'] ?? null;

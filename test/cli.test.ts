@@ -52,6 +52,32 @@ function ledger(t: TestContext, settings: object = config) {
   return run.bind(null, url);
 }
 
+test("batch processes one document at a time and stops on a sanitized error", t => {
+  const directory = mkdtempSync(join(tmpdir(), "invoicing-batch-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const url = join(directory, "ledger.sqlite");
+  run(url, "init", { config });
+  const other = { ...config, brand: { ...config.brand, svg: config.brand.svg.replace('r="15"', 'r="9"') } };
+  const input = [
+    { command: "invoice", input: invoice },
+    { command: "invoice", input: { ...invoice, config: other, eventRef: "payment-2", invoiceRef: "order-2" } },
+    { command: "history", input: { config, accountId: "secret" } },
+    { command: "invoice", input: { ...invoice, eventRef: "payment-3", invoiceRef: "order-3" } },
+  ].map(request => JSON.stringify(request)).join("\n") + "\n";
+  const result = spawnSync(process.execPath, [cli, "batch"], {
+    input, env: { ...process.env, INVOICING_DATABASE_URL: url }, encoding: "utf8", timeout: 15_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, "");
+  const responses = result.stdout.trimEnd().split("\n").map(line => JSON.parse(line));
+  assert.equal(responses.length, 3);
+  assert.deepEqual(responses[0].result, run(url, "invoice", invoice));
+  assert.notEqual(responses[0].result.brand.logoSha256, responses[1].result.brand.logoSha256);
+  assert.deepEqual(responses[2], { error: "Invalid batch command" });
+  assert.equal(run(url, "history", { config, accountId }).items.length, 2);
+});
+
 test("the CLI accepts a null Bulgarian customer address only when listed in allowMissing", t => {
   const call = ledger(t);
   const sale = { ...invoice, customer: { ...invoice.customer, address: null } };

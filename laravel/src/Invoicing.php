@@ -14,6 +14,11 @@ final class Invoicing
         private readonly ?InvoicePresenter $presenter = null,
     ) {}
 
+    public function batch(callable $callback): mixed
+    {
+        return $this->engine->batch($callback);
+    }
+
     public function invoice(array $sale, ?InvoicePresentation $presentation = null): array
     {
         $sale['presentation'] = $presentation ?? $this->presenter?->present($sale);
