@@ -13,7 +13,7 @@ L’application peut émettre les documents directement depuis ses commandes, qu
 Installer le paquet dans une application Laravel 12 ou 13 avec son pilote PDO. Prévoir Node.js sur le serveur web et les workers de file d’attente (versions testées 24.14 et 26.13). Composer fournit le moteur compilé, les polices et le pilote JavaScript MySQL. Aucune installation npm ni compilation dans l’application. Si Node est absent du `PATH` du service, définir `INVOICING_NODE` avec le chemin de l’exécutable.
 
 ```sh
-composer require nivcoo/laravel-invoicing:^3.1
+composer require nivcoo/laravel-invoicing:^3.3
 ```
 
 Le fournisseur de services charge la configuration et les migrations automatiquement. Pour les personnaliser dans l’application, publier l’un ou les deux fichiers avant la première migration. Conserver le nom de la migration publiée pour éviter une seconde exécution.
@@ -71,6 +71,8 @@ $credit = Invoicing::credit([
 
 Dans un contrôleur, déduire le compte de l’utilisateur autorisé puis utiliser `Invoicing::history($accountId)` ou `return Invoicing::download($accountId, $number);`. Pour obtenir les octets par référence de vente, appeler `Invoicing::invoicePdf($accountId, $invoiceRef)`. Les erreurs remontent sous forme de `Nivcoo\Invoicing\InvoicingException`. Rejouer une opération interrompue avec les mêmes références.
 
+Pour ranger les avoirs à part, définir `INVOICING_CREDIT_ARCHIVE` avec le chemin absolu d’un répertoire privé. Sans ce réglage, les avoirs vont dans `INVOICING_ARCHIVE`. La série et le registre restent communs, y compris pendant une émission en lot. Les applications ayant déjà publié la configuration peuvent ajouter les clés `credit_archive` et `receipt_archive` à `config/invoicing.php`. Aucune migration supplémentaire n’est nécessaire.
+
 Pour émettre plusieurs pièces à la suite, `Invoicing::batch()` réutilise le processus Node et sa connexion pendant le traitement. Les appels à `invoice()` et `credit()` restent synchrones. Chaque pièce garde son propre délai `INVOICING_TIMEOUT` et sa propre validation. La fermeture renvoie son résultat ou propage son exception. En cas d’interruption, les pièces déjà émises restent acquises. Reprendre à la première pièce sans confirmation avec les mêmes références.
 
 ```php
@@ -81,6 +83,18 @@ Invoicing::batch(function () use ($sales) {
     }
 });
 ```
+
+### Reçus de paiement non fiscaux
+
+Définir `INVOICING_RECEIPT_ARCHIVE` avec le chemin absolu d’un répertoire privé dédié, sur un volume acceptant les liens physiques. L’application choisit une référence stable et unique par paiement, contrôle les droits d’accès et fournit son propre rendu PDF. Le reçu ne prend aucun numéro dans la série fiscale et ne figure pas dans le journal.
+
+```php
+$pdf = Invoicing::receipt('R-000042', fn (): string => $renderer->output());
+```
+
+La référence commence par une lettre ou un chiffre ASCII. Elle accepte ensuite lettres et chiffres ASCII, tirets et traits de soulignement, dans la limite de 128 caractères. Éviter les noms de périphériques Windows et les références qui diffèrent uniquement par la casse. Le premier PDF publié reste dans `R-000042.pdf`. Les appels suivants relisent le fichier sans relancer le rendu. En cas d’appels simultanés, le rendu peut s’exécuter plusieurs fois. Il doit donc rester sans effet de bord. Un PDF incomplet ou illisible provoque une `InvoicingException`. Restaurer alors le fichier depuis une sauvegarde vérifiée.
+
+### Consultation et exports fiscaux
 
 Le modèle Eloquent `Nivcoo\Invoicing\Models\FiscalDocument` permet la consultation en lecture seule. La clé SQL `number` est la position dans la série. Le numéro imprimé figure dans `snapshot['number']`. Pour les listes, sélectionner uniquement les colonnes utiles afin d’éviter la lecture des PDF.
 

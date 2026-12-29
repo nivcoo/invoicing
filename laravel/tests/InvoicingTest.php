@@ -226,6 +226,70 @@ final class InvoicingTest extends TestCase
         Invoicing::pdf(43, $sale['number']);
     }
 
+    public function test_separate_credit_archive_keeps_a_single_series_inside_and_outside_a_batch(): void
+    {
+        $credits = $this->directory.'/credits';
+        config(['invoicing.credit_archive' => $credits]);
+        Invoicing::batch(function () {
+            self::assertSame('0000000001', $this->sale()['number']);
+            self::assertSame('0000000002', $this->credit()['number']);
+        });
+
+        self::assertStringEqualsFile($this->directory.'/archive/0000000001.pdf', Invoicing::pdf(42, '0000000001'));
+        self::assertStringEqualsFile($credits.'/0000000002.pdf', Invoicing::pdf(42, '0000000002'));
+        self::assertFileDoesNotExist($this->directory.'/archive/0000000002.pdf');
+        self::assertFileDoesNotExist($credits.'/0000000001.pdf');
+        self::assertSame('0000000002', $this->credit()['number']);
+        self::assertSame(2, FiscalDocument::count());
+    }
+
+    public function test_receipt_reuses_the_first_complete_copy_without_issuing_a_fiscal_number(): void
+    {
+        $receipts = $this->directory.'/receipts';
+        config(['invoicing.receipt_archive' => $receipts]);
+        $pdf = "%PDF-1.7\nreceipt\n%%EOF\n";
+        $receipt = Invoicing::receipt('R-42', function () use ($pdf) {
+            self::assertSame($pdf, Invoicing::receipt('R-42', fn () => $pdf));
+
+            return "%PDF-1.7\nconcurrent render\n%%EOF\n";
+        });
+
+        self::assertSame($pdf, $receipt);
+        self::assertStringEqualsFile($receipts.'/R-42.pdf', $pdf);
+        self::assertSame($pdf, Invoicing::receipt('R-42', fn () => self::fail('Rendered an archived receipt again.')));
+        self::assertSame(['R-42.pdf'], array_values(array_diff(scandir($receipts), ['.', '..'])));
+        self::assertSame(0, FiscalDocument::count());
+        self::assertSame('0000000001', $this->sale()['number']);
+    }
+
+    public function test_receipt_rejects_unsafe_paths_invalid_content_and_broken_archives(): void
+    {
+        $render = fn () => self::fail('Unexpected receipt rendering.');
+        config(['invoicing.receipt_archive' => null]);
+        $this->assertThrows(fn () => Invoicing::receipt('R-1', $render), InvoicingException::class);
+        $receipts = $this->directory.'/receipts';
+        config(['invoicing.receipt_archive' => $receipts]);
+        foreach (['', '../invoice', 'a/b', 'a\\b', 'c:1', 'nul', 'COM1', 'report.pdf', "R\n", str_repeat('a', 129)] as $unsafe) {
+            $this->assertThrows(fn () => Invoicing::receipt($unsafe, $render), InvoicingException::class);
+        }
+        foreach ([null, '', 'not PDF', '%PDF-1.7'] as $invalid) {
+            $this->assertThrows(fn () => Invoicing::receipt('R-1', fn () => $invalid), InvoicingException::class);
+        }
+        $this->assertThrows(fn () => Invoicing::receipt('R-1', fn () => throw new LogicException('Render failed')), LogicException::class);
+        self::assertFileDoesNotExist($receipts.'/R-1.pdf');
+
+        file_put_contents($receipts.'/R-1.pdf', '%PDF-1.7');
+        $this->assertThrows(fn () => Invoicing::receipt('R-1', $render), InvoicingException::class);
+        self::assertStringEqualsFile($receipts.'/R-1.pdf', '%PDF-1.7');
+        mkdir($receipts.'/R-2.pdf');
+        $this->assertThrows(fn () => Invoicing::receipt('R-2', $render), InvoicingException::class);
+        if (PHP_OS_FAMILY !== 'Windows') {
+            file_put_contents($this->directory.'/other.pdf', "%PDF-1.7\nother\n%%EOF\n");
+            symlink($this->directory.'/other.pdf', $receipts.'/R-3.pdf');
+            $this->assertThrows(fn () => Invoicing::receipt('R-3', $render), InvoicingException::class);
+        }
+    }
+
     public function test_batch_stops_on_timeout_without_automatically_reissuing_a_document(): void
     {
         config(['invoicing.timeout' => 1]);

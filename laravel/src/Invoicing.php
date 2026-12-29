@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nivcoo\Invoicing;
 
+use Closure;
 use Illuminate\Http\Response;
 use Nivcoo\Invoicing\Contracts\InvoicePresenter;
 
@@ -29,6 +30,11 @@ final class Invoicing
     public function credit(array $adjustment): array
     {
         return $this->engine->run('credit', $adjustment);
+    }
+
+    public function receipt(string $reference, Closure $render): string
+    {
+        return $this->engine->receipt($reference, $render);
     }
 
     public function settle(string|int $accountId, string $invoiceRef, string $status): void

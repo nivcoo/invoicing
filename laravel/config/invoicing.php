@@ -14,6 +14,8 @@ return [
         'minDigits' => env('INVOICING_MIN_DIGITS') !== null ? (int) env('INVOICING_MIN_DIGITS') : null,
     ],
     'archive' => env('INVOICING_ARCHIVE', storage_path('app/private/invoices')),
+    'credit_archive' => env('INVOICING_CREDIT_ARCHIVE'),
+    'receipt_archive' => env('INVOICING_RECEIPT_ARCHIVE'),
 
     'seller' => [
         'name' => env('INVOICING_SELLER_NAME'),

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nivcoo\Invoicing;
 
+use Closure;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Database\Connection;
 use Illuminate\Database\DatabaseManager;
@@ -35,6 +36,11 @@ final class Engine
             $this->batch = null;
             $batch->close();
         }
+    }
+
+    public function receipt(string $reference, Closure $render): string
+    {
+        return ReceiptArchive::receipt($this->config->get('invoicing.receipt_archive'), $reference, $render);
     }
 
     public function run(string $command, array $data = []): array
@@ -98,8 +104,9 @@ final class Engine
         $settings['brands'] = (object) ($options['brands'] ?? []);
         $settings['language'] = $options['language'];
         $settings['format'] = (object) $options['format'];
-        if ($options['archive'] !== null) {
-            $settings['archive'] = $options['archive'];
+        $archive = $command === 'credit' ? ($options['credit_archive'] ?? $options['archive']) : $options['archive'];
+        if ($archive !== null) {
+            $settings['archive'] = $archive;
         }
 
         return $settings;
