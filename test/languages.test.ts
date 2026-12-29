@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import fontkit from "@pdf-lib/fontkit";
-import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFRawStream } from "pdf-lib";
+import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFPage, PDFRawStream } from "pdf-lib";
 import { pdfAssets } from "../assets.mjs";
 import {
   creditReason, documentFormat, languageFor, renderDocument, serviceDescription, translationLanguages,
@@ -51,6 +51,52 @@ test("localized invoices and credits retain the issuer language and render with 
       }
     }
   }
+});
+
+test("invoices share a single issue and transaction date only on the issuer's local calendar day", async t => {
+  const brand = { ...await pdfAssets(logo, []), name: "Démo", footer: "Démo" };
+  const draw = t.mock.method(PDFPage.prototype, "drawText");
+  async function render(doc: FiscalDocument) {
+    draw.mock.resetCalls();
+    await renderDocument(doc, brand);
+    return draw.mock.calls.map(call => call.arguments[0]);
+  }
+
+  for (const [language, separate] of [
+    ["fr", "Date de l’opération"],
+    ["en", "Transaction date"],
+  ]) {
+    const doc = sample("BG", language, false);
+    doc.taxPoint = time - 90 * 60;
+    const values = await render(doc);
+    const title = "Дата / Date";
+    const field = draw.mock.calls.find(call => call.arguments[0] === title)?.arguments[1];
+    assert.ok(field?.font && field.size && field.x);
+    assert.ok(field.x + field.font.widthOfTextAtSize(title, field.size) < 466);
+    assert.equal(values.filter(value => value === "01.12.2026").length, 1);
+    assert.ok(values.includes("EUR"));
+
+    doc.format!.dateFormat = "iso";
+    doc.issuedAt = time + 22 * 3600;
+    doc.taxPoint = doc.issuedAt - 1;
+    const split = await render(doc);
+    assert.ok(split.includes("Данъчно събитие / " + separate));
+    assert.ok(split.includes("2026-12-01"));
+    assert.ok(split.includes("2026-12-02"));
+    assert.ok(!split.includes(title));
+
+    const credit = await render(sample("BG", language, true));
+    assert.equal(credit.filter(value => value === "01.12.2026").length, 2);
+    assert.ok(credit.includes("Данъчно събитие / " + (language === "fr" ? "Fait générateur" : "Tax point")));
+  }
+
+  const french = sample("FR", "fr", false);
+  french.taxPoint = time - 90 * 60;
+  const values = await render(french);
+  assert.ok(values.includes("Date d’émission"));
+  assert.ok(values.includes("Date de l’opération"));
+  assert.ok(values.includes("01/12/2026"));
+  assert.ok(values.includes("30/11/2026"));
 });
 
 test("rendering a null customer address requires a Bulgarian seller and an explicit exception", async () => {

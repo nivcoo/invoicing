@@ -1,5 +1,6 @@
 import type { DocumentLanguage } from "./model.js";
 import { translationLanguage } from "./format.js";
+import { itemDateLabel } from "./locales/categories.js";
 import { europe } from "./locales/europe.js";
 import { world } from "./locales/world.js";
 
@@ -9,6 +10,7 @@ export const en = {
   credit: "Credit note",
   number: "No.",
   sample: "TEST",
+  date: "Date",
   issueDate: "Issue date",
   taxPoint: "Tax point",
   currency: "Currency",
@@ -41,6 +43,7 @@ export const fr: Vocabulary = {
   credit: "Avoir",
   number: "N°",
   sample: "TEST",
+  date: "Date",
   issueDate: "Date d’émission",
   taxPoint: "Fait générateur",
   currency: "Devise",
@@ -71,6 +74,7 @@ export const de: Vocabulary = {
   credit: "Rechnungskorrektur",
   number: "Nr.",
   sample: "TEST",
+  date: "Datum",
   issueDate: "Rechnungsdatum",
   taxPoint: "Steuerentstehung",
   currency: "Währung",
@@ -101,6 +105,7 @@ export const es: Vocabulary = {
   credit: "Factura rectificativa",
   number: "N.º",
   sample: "PRUEBA",
+  date: "Fecha",
   issueDate: "Fecha de emisión",
   taxPoint: "Fecha de devengo",
   currency: "Moneda",
@@ -131,6 +136,7 @@ export const it: Vocabulary = {
   credit: "Nota di credito",
   number: "N.",
   sample: "PROVA",
+  date: "Data",
   issueDate: "Data di emissione",
   taxPoint: "Data di effettuazione",
   currency: "Valuta",
@@ -161,6 +167,7 @@ export const bg: Vocabulary = {
   credit: "КРЕДИТНО ИЗВЕСТИЕ",
   number: "№",
   sample: "ОБРАЗЕЦ",
+  date: "Дата",
   issueDate: "Дата на издаване",
   taxPoint: "Данъчно събитие",
   currency: "Валута",
@@ -193,10 +200,11 @@ export function documentLabels(language: DocumentLanguage) {
   const secondary = language === "bg-en" ? { ...en, registration: "Reg. №", taxBase: "Tax base", grandTotal: "Total" }
     : code ? languages[code] : undefined;
   const both = (key: keyof Vocabulary) => secondary && primary[key] !== secondary[key] ? primary[key] + " / " + secondary[key] : primary[key];
+  const transactionDate = (primary === bg ? bg.taxPoint : itemDateLabel("fr")) + (code ? " / " + itemDateLabel(code) : "");
   const lines = (key: "reverseCharge" | "outsideEU") =>
     secondary ? [primary[key], secondary[key]] : [primary[key]];
   return {
-    primary, secondary, both,
+    primary, secondary, both, transactionDate,
     reverseCharge: [...lines("reverseCharge"), primary.reverseBasis, (secondary ?? primary).directive],
     outsideEU: [...lines("outsideEU"), primary.outsideBasis],
   };

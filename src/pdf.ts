@@ -133,15 +133,21 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
     return top;
   }
 
-  newPage();
-  for (const [label, value, x, max] of [
-    [both("issueDate"), date(doc.issuedAt), margin, 194],
-    [both("taxPoint"), date(doc.taxPoint), 244, 212],
-    [both("currency"), doc.currency.toUpperCase(), 466, right - 466],
-  ] as const) {
+  function field(label: string, value: string, x: number, max: number) {
     text(label, x, y, 9, regular, grey, max);
     text(value, x, y + 16, 11, bold);
   }
+
+  newPage();
+  const issued = date(doc.issuedAt);
+  const transaction = date(doc.taxPoint);
+  if (!doc.original && issued === transaction) {
+    field(both("date"), issued, margin, 456 - margin);
+  } else {
+    field(both("issueDate"), issued, margin, 194);
+    field(doc.original ? both("taxPoint") : labels.transactionDate, transaction, 244, 212);
+  }
+  field(both("currency"), doc.currency.toUpperCase(), 466, right - 466);
   bar(y + (compact ? 38 : 46));
   y += compact ? 49 : 65;
   y = Math.max(

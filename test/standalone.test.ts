@@ -107,6 +107,8 @@ test("explicit invoice dates preserve chronology and replay the original documen
   for (const date of [0, -1, now + 1, issuedAt + 0.1, NaN, Infinity, issuedAt * 1000])
     await assert.rejects(dated("sale-42", date), /Invalid invoice issue date/);
 
+  const archived: string[] = [];
+  config.archive = { async store(number) { archived.push(number); } };
   const first = await dated("sale-42");
   assert.equal(first.number, "4000000001");
   assert.equal(first.taxPoint, sale.taxPoint);
@@ -124,6 +126,8 @@ test("explicit invoice dates preserve chronology and replay the original documen
   assert.equal(current.issuedAt, now + 60);
   assert.deepEqual(await dated("sale-42"), first);
   assert.deepEqual(await issueInvoice(config, account, "evt", "sale-42", sale), first);
+  assert.deepEqual(archived, [first.number, "4000000002", current.number]);
+  assert.deepEqual(await readDocumentPdf(config, account.id, first.number), pdf);
   await assert.rejects(dated("sale-42", issuedAt + 1), /replay/);
   await assert.rejects(issueInvoice(config, account, "evt", "sale-42", amounts, { issuedAt }), /replay/);
   await assert.rejects(issueInvoice(config, account, "evt", "in_sale", amounts, { issuedAt }), /replay/);
