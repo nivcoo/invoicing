@@ -137,20 +137,17 @@ final class InvoicingTest extends TestCase
         self::assertSame(strtotime('2025-07-01 13:55:05 UTC'), $row->published_at);
         self::assertFalse($ledger->table('fiscal_documents')->exists());
         $sale = $this->sale([
-            'historical' => ['reference' => 'source-1', 'issuedAt' => $time],
+            'issuedAt' => $time,
             'currency' => 'usd', 'taxPoint' => $time,
         ]);
         self::assertSame('1.25', $sale['euro']['rate']['unitsPerEuro']);
         self::assertSame('0000000001', $sale['number']);
     }
 
-    public function test_historical_sales_and_credits_preserve_an_explicitly_missing_customer_address(): void
+    public function test_bulgarian_sales_and_credits_preserve_an_explicitly_missing_customer_address(): void
     {
         $customer = ['name' => 'Buyer', 'address' => null, 'country' => 'BG'];
-        $this->assertThrows(fn () => $this->sale(['customer' => $customer]), InvoicingException::class);
-
-        $historical = ['reference' => 'order-1', 'issuedAt' => 1782864000];
-        $options = ['historical' => $historical, 'customer' => $customer];
+        $options = ['issuedAt' => 1782864000, 'customer' => $customer];
         $sale = $this->sale($options);
         self::assertSame('0000000001', $sale['number']);
         self::assertNull($sale['customer']['address']);
@@ -159,26 +156,33 @@ final class InvoicingTest extends TestCase
         self::assertStringContainsString(';"Buyer";"BG";"";', Invoicing::journal('2026-07'));
 
         $credit = $this->credit();
-        self::assertSame($historical, $credit['original']['historical']);
+        self::assertSame($sale['issuedAt'], $credit['original']['issuedAt']);
         self::assertNull($credit['customer']['address']);
         self::assertStringStartsWith('%PDF-', Invoicing::pdf(42, $credit['number']));
+
+        $current = $this->sale(['invoiceRef' => 'order-2', 'eventRef' => 'payment-2', 'customer' => $customer]);
+        self::assertNull($current['customer']['address']);
+        self::assertGreaterThanOrEqual($credit['issuedAt'], $current['issuedAt']);
     }
 
-    public function test_historical_sales_keep_their_issue_date_and_source_reference(): void
+    public function test_explicit_issue_dates_are_preserved_on_replay_and_in_the_journal(): void
     {
-        $historical = ['reference' => 'sale-1', 'issuedAt' => 1748779200];
-        $options = ['historical' => $historical, 'taxPoint' => 1748779140];
+        $options = ['issuedAt' => 1748779200, 'taxPoint' => 1748779140];
+        $this->assertThrows(fn () => $this->sale([
+            'historical' => ['reference' => 'sale-1', 'issuedAt' => $options['issuedAt']],
+        ]), InvoicingException::class);
         $sale = $this->sale($options);
-        self::assertSame($historical['issuedAt'], $sale['issuedAt']);
-        self::assertSame($historical, $sale['historical']);
+        self::assertSame($options['issuedAt'], $sale['issuedAt']);
+        self::assertArrayNotHasKey('historical', $sale);
         self::assertSame($sale, $this->sale($options));
+        self::assertSame($sale, $this->sale(['taxPoint' => $options['taxPoint']]));
         self::assertSame($sale['issuedAt'], Invoicing::history(42)['items'][0]['date']);
         $invoice = FiscalDocument::forAccount(42)->sole();
-        self::assertSame($sale['historical'], $invoice->snapshot['historical']);
+        self::assertArrayNotHasKey('historical', $invoice->snapshot);
         self::assertSame($sale['issuedAt'], $invoice->issued_at->getTimestamp());
         self::assertSame($options['taxPoint'], $invoice->tax_point->getTimestamp());
         self::assertStringContainsString('0000000001', Invoicing::journal('2025-06'));
-        $this->assertThrows(fn () => $this->sale(), InvoicingException::class);
+        $this->assertThrows(fn () => $this->sale(['issuedAt' => 1748779201] + $options), InvoicingException::class);
     }
 
     public function test_sale_and_credit_share_the_same_archive_and_ledger(): void

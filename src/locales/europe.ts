@@ -3,7 +3,6 @@ import type { Vocabulary } from "../labels.js";
 export const europe = {
   pt: {
     locale: "pt-PT",
-    historicalImport: "Importação de histórico",
     invoice: "Fatura",
     credit: "Nota de crédito",
     number: "N.º",
@@ -33,7 +32,6 @@ export const europe = {
   },
   nl: {
     locale: "nl-NL",
-    historicalImport: "Historische import",
     invoice: "Factuur",
     credit: "Creditfactuur",
     number: "Nr.",
@@ -63,7 +61,6 @@ export const europe = {
   },
   pl: {
     locale: "pl-PL",
-    historicalImport: "Import historyczny",
     invoice: "Faktura",
     credit: "Faktura korygująca",
     number: "Nr",
@@ -93,7 +90,6 @@ export const europe = {
   },
   ru: {
     locale: "ru-RU",
-    historicalImport: "Импорт исторических данных",
     invoice: "Счёт",
     credit: "Кредит-нота",
     number: "№",
@@ -123,7 +119,6 @@ export const europe = {
   },
   tr: {
     locale: "tr-TR",
-    historicalImport: "Geçmiş verilerin aktarımı",
     invoice: "Fatura",
     credit: "Alacak dekontu",
     number: "No.",
@@ -153,7 +148,6 @@ export const europe = {
   },
   ro: {
     locale: "ro-RO",
-    historicalImport: "Import istoric",
     invoice: "Factură",
     credit: "Factură de corecție",
     number: "Nr.",
@@ -183,7 +177,6 @@ export const europe = {
   },
   uk: {
     locale: "uk-UA",
-    historicalImport: "Імпорт історичних даних",
     invoice: "Рахунок",
     credit: "Кредит-нота",
     number: "№",
@@ -213,7 +206,6 @@ export const europe = {
   },
   vi: {
     locale: "vi-VN",
-    historicalImport: "Nhập dữ liệu lịch sử",
     invoice: "Hóa đơn",
     credit: "Hóa đơn điều chỉnh giảm",
     number: "Số",
@@ -243,7 +235,6 @@ export const europe = {
   },
   id: {
     locale: "id-ID",
-    historicalImport: "Impor data historis",
     invoice: "Faktur",
     credit: "Nota kredit",
     number: "No.",

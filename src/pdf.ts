@@ -29,11 +29,7 @@ function checkDocument(doc: FiscalDocument) {
           doc.mentions.some((note) => typeof note !== "string" || !note.trim() || note.length > 1024))))
     throw new Error("Invalid fiscal document");
   if (typeof doc.seller.address !== "string" || !doc.seller.address.trim()) throw new Error("Invalid fiscal address");
-  const source = doc.original ?? doc;
-  if (doc.historical && doc.original) throw new Error("Invalid historical invoice");
-  if (source.historical && (!source.historical.reference.trim() || source.historical.issuedAt !== source.issuedAt))
-    throw new Error("Invalid historical invoice");
-  checkCustomer(doc.customer, doc.seller.country, source.historical);
+  checkCustomer(doc.customer, doc.seller.country);
   if (doc.original && (!isInvoiceNumber(doc.seller.country, doc.original.number) || doc.number === doc.original.number ||
       doc.original.issuedAt > doc.issuedAt))
     throw new Error("Invalid credit note reference");
@@ -179,7 +175,6 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand): P
     page = pdf.addPage(pageSize);
     page.drawImage(logo, { x: margin, y: height - 61, ...logo.scaleToFit(logoWidth, logoHeight) });
     if (doc.test) text(both("sample"), margin, 70, 9, bold);
-    if (doc.historical) text(both("historicalImport"), margin, doc.test ? 82 : 70, 9, bold, ink, right - margin - 275);
     aligned(title, right, 35, 20, bold);
     aligned(subtitle, right, 65, 12, bold);
     bar(99);

@@ -72,15 +72,15 @@ async function exerciseLedger(pool: Pool) {
     currency: "eur", lines, ...invoiceTotals(lines),
   };
   const issuedAt = Math.floor(Date.now() / 1000) - 86400;
-  const historicalSale = { ...amounts, customer: { ...amounts.customer, address: null } };
-  const issue = (ref: string) => issueInvoice(config, account, "evt_" + ref, ref, historicalSale, { reference: ref, issuedAt });
+  const saleAmounts = { ...amounts, customer: { ...amounts.customer, address: null } };
+  const issue = (ref: string) => issueInvoice(config, account, "evt_" + ref, ref, saleAmounts, issuedAt);
   const [sale, replay, other] = await Promise.all([issue("sale"), issue("sale"), issue("other")]);
   assert.deepEqual(replay, sale);
   assert.equal(sale.issuedAt, issuedAt);
   assert.equal(sale.customer.address, null);
-  assert.equal(other.historical?.reference, "other");
-  await assert.rejects(issueInvoice(config, account, "evt_old", "old", amounts,
-    { reference: "old", issuedAt: issuedAt - 1 }), /precedes/);
+  assert.equal(other.issuedAt, issuedAt);
+  await assert.rejects(issueInvoice(config, account, "evt_old", "old", amounts, issuedAt - 1),
+    /Invoice precedes the last fiscal document/);
   assert.deepEqual([sale.number, other.number].sort(), ["3000000001", "3000000002"]);
   assert.equal(await fiscalInvoiceNumber(config, account.id, "sale"), sale.number);
   await settleInvoice(config, account.id, "sale", "paid");
@@ -97,7 +97,7 @@ async function exerciseLedger(pool: Pool) {
   const balance = await refund("balance", 900);
   assert.equal(balance.number, "3000000004");
   assert.equal(balance.customer.address, null);
-  assert.deepEqual(partial.original?.historical, sale.historical);
+  assert.equal(partial.original?.issuedAt, sale.issuedAt);
   assert.equal(partial.vat + balance.vat, -sale.vat);
   await assert.rejects(refund("extra", 1), /Invalid fiscal credit/);
   await assert.rejects(pool.execute("UPDATE fiscal_documents SET event_ref='changed' WHERE number=?", [sale.number]), /immutable/);

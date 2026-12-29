@@ -5,7 +5,6 @@ import { world } from "./locales/world.js";
 
 export const en = {
   locale: "en-GB",
-  historicalImport: "Historical import",
   invoice: "Invoice",
   credit: "Credit note",
   number: "No.",
@@ -38,7 +37,6 @@ export type Vocabulary = typeof en;
 
 export const fr: Vocabulary = {
   locale: "fr-FR",
-  historicalImport: "Reprise historique",
   invoice: "Facture",
   credit: "Avoir",
   number: "N°",
@@ -69,7 +67,6 @@ export const fr: Vocabulary = {
 
 export const de: Vocabulary = {
   locale: "de-DE",
-  historicalImport: "Historischer Import",
   invoice: "Rechnung",
   credit: "Rechnungskorrektur",
   number: "Nr.",
@@ -100,7 +97,6 @@ export const de: Vocabulary = {
 
 export const es: Vocabulary = {
   locale: "es-ES",
-  historicalImport: "Importación histórica",
   invoice: "Factura",
   credit: "Factura rectificativa",
   number: "N.º",
@@ -131,7 +127,6 @@ export const es: Vocabulary = {
 
 export const it: Vocabulary = {
   locale: "it-IT",
-  historicalImport: "Importazione storica",
   invoice: "Fattura",
   credit: "Nota di credito",
   number: "N.",
@@ -162,7 +157,6 @@ export const it: Vocabulary = {
 
 export const bg: Vocabulary = {
   locale: "bg-BG",
-  historicalImport: "Импорт на исторически данни",
   invoice: "ФАКТУРА",
   credit: "КРЕДИТНО ИЗВЕСТИЕ",
   number: "№",

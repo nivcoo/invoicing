@@ -46,11 +46,11 @@ export interface FiscalParty {
 
 export type FiscalCustomer = Omit<FiscalParty, "address"> & { address: string | null };
 
-export function checkCustomer(customer: FiscalCustomer, sellerCountry: string, historical?: HistoricalInvoice) {
+export function checkCustomer(customer: FiscalCustomer, sellerCountry: string) {
   if (typeof customer.name !== "string" || !customer.name.trim() ||
       typeof customer.country !== "string" || !/^[A-Z]{2}$/.test(customer.country))
     throw new Error("Invalid fiscal customer");
-  if (customer.address === null && sellerCountry === "BG" && historical) return;
+  if (customer.address === null && sellerCountry === "BG") return;
   if (typeof customer.address !== "string" || !customer.address.trim()) throw new Error("Invalid fiscal address");
 }
 
@@ -113,13 +113,7 @@ export interface CreditAllocation {
   quantity?: number;
 }
 
-export interface HistoricalInvoice {
-  reference: string;
-  issuedAt: number;
-}
-
 export interface FiscalDocument extends FiscalAmounts {
-  historical?: HistoricalInvoice;
   euro?: { rate: EuroRate; net: number; vat: number };
   format?: DocumentFormat;
   france?: FrenchTerms;
@@ -131,7 +125,6 @@ export interface FiscalDocument extends FiscalAmounts {
     number: string;
     issuedAt: number;
     reason: string;
-    historical?: HistoricalInvoice;
     allocations?: CreditAllocation[];
   } | null;
 }

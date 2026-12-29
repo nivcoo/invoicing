@@ -15,7 +15,7 @@ import {
   historicalRates, invoiceSeries, invoiceTotals,
   issueCredit, issueInvoice, languageFor, priceLine, readDocumentPdf, salesJournalCsv, settleInvoice,
   type CreditAllocation, type DocumentFormat, type FiscalAmounts, type FiscalBrand, type FiscalCustomer, type FiscalParty,
-  type FrenchTerms, type HistoricalInvoice, type InvoiceDatabase, type InvoiceNumbering, type Invoicing, type PriceLineInput,
+  type FrenchTerms, type InvoiceDatabase, type InvoiceNumbering, type Invoicing, type PriceLineInput,
 } from "./index.js";
 
 type Input = Record<string, unknown>;
@@ -83,7 +83,7 @@ function invoiceAmounts(input: Input, country: string, taxPoint: number): Fiscal
       throw new RequestError("Invoice totals mismatch");
   }
   const amounts: FiscalAmounts = {
-    customer: party(input.customer, country === "BG" && input.historical !== undefined), currency, taxPoint, lines, ...totals,
+    customer: party(input.customer, country === "BG"), currency, taxPoint, lines, ...totals,
     taxReason: text(input.taxReason, "taxReason") as FiscalAmounts["taxReason"],
   };
   if (input.taxBasis !== undefined) amounts.taxBasis = text(input.taxBasis, "taxBasis");
@@ -245,14 +245,16 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
   const account = { id: accountId };
   const event = identifier(input.eventRef, "eventRef");
   const taxPoint = integer(input.taxPoint, "taxPoint");
-  if (input.issuedAt !== undefined || (command === "credit" && input.historical !== undefined))
-    throw new RequestError("Invalid invoice date override");
   const options = object(input.config);
   const country = base.seller.country;
   const archive = config.test && options.archive === undefined ? null : filesystemArchive(text(options.archive, "archive"), country);
   if (command === "invoice") {
     if (input.status !== undefined && input.status !== "paid") throw new RequestError("Invalid invoice status");
-    const historical = input.historical === undefined ? undefined : fields<HistoricalInvoice>(input.historical, ["reference", "issuedAt"]);
+    fields<Input>(input, [
+      "config", "accountId", "invoiceRef", "eventRef", "taxPoint", "issuedAt", "status", "brand", "language", "presentation",
+      "currency", "customer", "taxReason", "taxBasis", "mentions", "euConsumerVat", "france", "lines", "totals",
+    ]);
+    const issuedAt = input.issuedAt === undefined ? undefined : integer(input.issuedAt, "issuedAt");
     const amounts = invoiceAmounts(input, country, taxPoint);
     const overrides = fields<Presentation>(input.presentation ?? {}, ["brand", "language", "name", "footer", "format"]);
     const selected = overrides.brand ?? input.brand;
@@ -265,10 +267,13 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
       "customerType", "customerSiren", "serviceAt", "customerBillingAddress", "sellerBillingAddress",
       "purchaseOrder", "dueAt", "earlyPaymentDiscount", "latePaymentRate",
     ]);
-    const document = await issueInvoice(issuance, account, event, invoice, amounts, historical);
+    const document = await issueInvoice(issuance, account, event, invoice, amounts, issuedAt);
     if (input.status === "paid") await settleInvoice(config, accountId, invoice, input.status);
     return document;
   }
+  fields<Input>(input, [
+    "config", "accountId", "invoiceRef", "eventRef", "taxPoint", "source", "amount", "reason", "vat", "allocations", "brand",
+  ]);
   const source = identifier(input.source, "source");
   if (source === invoice) throw new RequestError("Credit source must differ from invoiceRef");
   const original = await existingDocument(config, account, invoice, invoice);
@@ -339,7 +344,7 @@ async function main() {
 
 const publicErrors = new Set([
   "Fiscal brand mismatch", "Invalid fiscal brand", "Invalid fiscal logo dimensions",
-  "Invalid historical invoice", "Historical invoice precedes the last fiscal document",
+  "Invalid invoice issue date", "Invoice precedes the last fiscal document",
   "Invalid ECB publication date", "Invalid or ambiguous ECB publication", "Invalid ECB exchange rate",
   "Conflicting ECB publications",
   "Fiscal series mismatch", "Fiscal series exhausted", "Fiscal replay mismatch", "Fiscal document identity mismatch",

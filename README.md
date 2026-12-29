@@ -13,7 +13,7 @@ L’application peut émettre les documents directement depuis ses commandes, qu
 Installer le paquet dans une application Laravel 12 ou 13 avec son pilote PDO. Prévoir Node.js sur le serveur web et les workers de file d’attente (versions testées 24.14 et 26.13). Composer fournit le moteur compilé, les polices et le pilote JavaScript MySQL. Aucune installation npm ni compilation dans l’application. Si Node est absent du `PATH` du service, définir `INVOICING_NODE` avec le chemin de l’exécutable.
 
 ```sh
-composer require nivcoo/laravel-invoicing:^2.0
+composer require nivcoo/laravel-invoicing:^3.0
 ```
 
 Le fournisseur de services charge la configuration et les migrations automatiquement. Pour les personnaliser dans l’application, publier l’un ou les deux fichiers avant la première migration. Conserver le nom de la migration publiée pour éviter une seconde exécution.
@@ -256,7 +256,7 @@ export INVOICING_DATABASE_URL="$PWD/test.sqlite"
 | `init` | Aucune, à exécuter une fois | `{ok: true}` |
 | `check` | Aucune, vérifie la série, le logo et l’accès à l’archive | `{ok: true}` |
 | `schema` | `driver` parmi `sqlite`, `mysql` ou `mariadb`. Génère le schéma sans connexion. | `statements` et `seed` avec `sql` et `bindings` |
-| `invoice` | Voir la vente ci-dessus. `historical` est réservé à la [reprise de factures existantes](#reprise-de-factures-existantes). `totals` contrôle les montants attendus. Omettre `status` pour une facture ouverte. Pour la France, ajouter `france` avec les [mentions françaises](#mentions-françaises). | Document numéroté |
+| `invoice` | Voir la vente ci-dessus. `issuedAt` indique la [date d’émission](#date-démission) si elle est connue. `totals` contrôle les montants attendus. Omettre `status` pour une facture ouverte. Pour la France, ajouter `france` avec les [mentions françaises](#mentions-françaises). | Document numéroté |
 | `credit` | `accountId`, `invoiceRef` de la facture, `eventRef`, `source`, `taxPoint`, `amount` TTC positif, `reason` et éventuellement `vat` et `allocations` | Avoir lié à la facture |
 | `settle` | `accountId`, `invoiceRef`, `status` parmi `paid`, `void` ou `uncollectible` | `{ok: true}` |
 | `history` | `accountId`, éventuellement `cursor` ou `limit` (1 à 100) et `offset` | `items`, `next` et, avec pagination explicite, `total` et `limit` |
@@ -372,25 +372,21 @@ const total = invoiceTotals([line]);
 - `priceLine` accepte une quantité entière positive, une description, une catégorie `goods` ou `services` et un taux en pourcentage avec deux décimales au plus, par exemple `5.5`. Préciser l’unité de mesure dans `unit` si nécessaire. Les prix, les remises et les totaux sont des centimes entiers et doivent rester dans la plage des entiers sûrs de JavaScript.
 - Choisir `unitNet` et éventuellement `discountNet` pour les prix HT, ou `unitGross` et `discountGross` pour les prix TTC. La remise porte sur la ligne entière. Elle ne peut pas dépasser le prix multiplié par la quantité.
 - Le calcul arrondit la TVA au centime le plus proche après remise, le demi-centime vers le haut. En TTC, la remise HT correspond à la différence des bases HT avant et après remise. `invoiceTotals(lines)` additionne les montants arrondis des lignes et renvoie `{ net, vat, gross }`. Une facture doit avoir un total TTC positif.
-- Fournir les dates en secondes Unix. `taxPoint` indique la date du fait générateur. Les champs facultatifs `start` et `end` délimitent la période de la ligne, fin exclue. Le registre attribue la date d’émission aux nouvelles ventes.
+- Fournir les dates en secondes Unix. `taxPoint` indique la date du fait générateur. Les champs facultatifs `start` et `end` délimitent la période de la ligne, fin exclue.
 
-### Reprise de factures existantes
+### Date d’émission
 
-Réserver `historical` à une reprise d’opérations existantes. Vérifier l’éligibilité de chaque opération, sa date d’émission documentée et l’absence de double facturation. Faire valider la série et la reprise par la comptabilité. Ne jamais utiliser cette option pour antidater une nouvelle émission.
+Le registre utilise par défaut la date de l’émission. Pour renseigner une date d’émission documentée, fournir `issuedAt` en secondes Unix à la racine de la vente Laravel ou JSON. En JavaScript, passer ce nombre en sixième argument de `issueInvoice`. La date de paiement ne suffit pas à établir une date d’émission. Les avoirs sont datés au moment de leur émission.
 
-Renseigner la référence stable de l’opération source et sa date d’émission justifiée en secondes Unix à la racine de la vente Laravel ou JSON. En JavaScript, passer cet objet en sixième argument de `issueInvoice`.
+Une date future ou antérieure à la dernière pièce du registre est refusée. Plusieurs pièces peuvent partager la même seconde. Une nouvelle demande pour la même vente conserve le numéro, la date et le PDF initial. Garder les mêmes références, le même `taxPoint` et la même date si elle est fournie.
 
-```json
-{ "historical": { "reference": "vente-2025-0123", "issuedAt": 1751328000 } }
-```
+### Adresse du client
 
-Importer les factures dans l’ordre chronologique avant de reprendre l’émission courante. Deux pièces peuvent partager la même seconde. Une date future ou antérieure à la dernière pièce du registre est refusée. Garder la même `invoiceRef`, le même `taxPoint` et le même objet `historical` lors d’une reprise.
+Le nom et le pays du client sont obligatoires. Pour un vendeur bulgare, le moteur accepte une valeur explicite `customer.address: null`. Le PDF indique alors le pays seul sous le nom et la colonne d’adresse du journal reste vide. Ce choix technique ne dispense pas de vérifier les mentions obligatoires avant émission. L’adresse du vendeur reste obligatoire.
 
-Chaque facture reçoit un numéro dans la série du registre. Sa date d’émission d’origine détermine sa place dans le journal. Le PDF indique la date d’émission d’origine et signale la reprise historique. La référence source reste dans l’instantané du registre. Les avoirs restent datés du jour de leur émission.
+### Passage à la version 3
 
-Pour une pièce existante d’un vendeur bulgare dont la source ne contient aucune adresse client, faire confirmer par la comptabilité que la reprise sans adresse est possible. Dans ce seul cas, envoyer explicitement `customer.address: null` avec `historical`, le nom et le pays vérifiés du client. L’application doit déterminer l’éligibilité de la pièce à partir des données d’origine. Le moteur refuse une adresse absente du message ou vide.
-
-Le PDF de la facture et celui des avoirs liés affichent alors le pays seul sous le nom. Le registre conserve `null` et la colonne d’adresse du journal reste vide. Les ventes courantes et l’adresse du vendeur exigent toujours une adresse renseignée. En TypeScript, tenir compte de `FiscalCustomer.address` de type `string | null` lors de la lecture des pièces.
+Le sixième argument JavaScript est désormais un nombre facultatif. En PHP et JSON, transmettre la date directement dans `issuedAt`. Utiliser `invoiceRef` pour identifier la vente et `eventRef` pour l’événement. Les commandes `invoice` et `credit` refusent les champs inconnus. Le schéma SQL reste identique et les documents déjà numérotés restent intacts.
 
 ### Avoirs partiels ou complets
 

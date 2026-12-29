@@ -52,20 +52,25 @@ function ledger(t: TestContext, settings: object = config) {
   return run.bind(null, url);
 }
 
-test("the CLI only accepts an explicit missing address for a historical Bulgarian customer record", t => {
+test("the CLI accepts null customer addresses for Bulgarian sales with or without an explicit date", t => {
   const call = ledger(t);
   const sale = { ...invoice, customer: { ...invoice.customer, address: null } };
-  const archived = { ...sale, historical: { reference: "source-1", issuedAt: taxPoint } };
-  call("invoice", sale, false);
+  const dated = { ...sale, taxPoint: taxPoint - 120, issuedAt: taxPoint - 60 };
   for (const address of [undefined, "", " "])
-    call("invoice", { ...archived, customer: { ...sale.customer, address } }, false);
+    call("invoice", { ...dated, customer: { ...sale.customer, address } }, false);
   for (const field of ["name", "country"])
-    call("invoice", { ...archived, customer: { ...sale.customer, [field]: undefined } }, false);
-  call("invoice", { ...archived, config: { ...config, seller: { ...config.seller, address: null } } }, false);
-  const issued = call("invoice", archived);
+    call("invoice", { ...dated, customer: { ...sale.customer, [field]: undefined } }, false);
+  call("invoice", { ...dated, config: { ...config, seller: { ...config.seller, address: null } } }, false);
+  const issued = call("invoice", dated);
   assert.equal(issued.number, "0000000001");
   assert.equal(issued.customer.address, null);
-  assert.deepEqual(call("invoice", archived), issued);
+  assert.equal(issued.issuedAt, dated.issuedAt);
+  assert.equal("historical" in issued, false);
+  assert.deepEqual(call("invoice", dated), issued);
+  call("invoice", { ...dated, issuedAt: dated.issuedAt + 1 }, false);
+  const current = call("invoice", { ...sale, invoiceRef: "order-2", eventRef: "payment-2" });
+  assert.equal(current.customer.address, null);
+  assert.ok(current.issuedAt >= taxPoint);
 });
 
 test("the CLI checks historical rate arguments without allocating documents", t => {
@@ -156,9 +161,9 @@ test("the CLI preserves French terms and prefix when issuing a credit note", t =
     legalForm: "SAS", registryCity: "Paris", shareCapitalCents: 500000, customerType: "individual",
     vatOnDebits: true, earlyPaymentDiscount: "Néant", dueAt: taxPoint, serviceAt: taxPoint,
   };
-  const sale = call("invoice", {
-    ...invoice, config: settings, customer: { name: "Buyer", country: "FR", address: "Lyon" }, france,
-  });
+  const order = { ...invoice, config: settings, customer: { name: "Buyer", country: "FR", address: "Lyon" }, france };
+  call("invoice", { ...order, customer: { ...order.customer, address: null } }, false);
+  const sale = call("invoice", order);
   assert.equal(sale.number, "EX-0001");
   assert.equal(sale.format.pageSize, "Letter");
   assert.equal(sale.format.accent, "#2266ff");
@@ -181,9 +186,9 @@ test("invalid inputs do not consume a number or leak credentials and customer da
   call("invoice", { ...invoice, totals: { ...invoice.totals, vat: 210 } }, false);
   call("invoice", { ...invoice, lines: [{ ...line, unitNet: Number.MAX_SAFE_INTEGER + 1 }] }, false);
   call("invoice", { ...invoice, status: "invalid" }, false);
-  call("invoice", { ...invoice, issuedAt: taxPoint }, false);
-  call("invoice", { ...invoice, historical: { issuedAt: taxPoint } }, false);
-  call("invoice", { ...invoice, historical: { reference: "order-1", issuedAt: taxPoint, importedAt: taxPoint } }, false);
+  for (const issuedAt of [null, 0, taxPoint + 0.1, String(taxPoint), taxPoint + 86400])
+    call("invoice", { ...invoice, issuedAt }, false);
+  call("invoice", { ...invoice, historical: { reference: "order-1", issuedAt: taxPoint } }, false);
   call("history", { config, accountId, offset: -1 }, false);
   call("credit", { config, accountId, invoiceRef, eventRef: "refund", taxPoint, source: "credit-1" }, false);
   run("mysql://user:secret@localhost/shop?debug=true", "init", { config }, false);

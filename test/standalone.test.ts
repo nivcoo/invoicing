@@ -54,29 +54,26 @@ async function ledger(t: TestContext, firstNumber: number, country = "BG", numbe
   return { sqlite, config, account, notices, taxPoint, issue, amounts };
 }
 
-test("only historical Bulgarian sales and their credits accept an explicit null customer address", async t => {
+test("Bulgarian sales and their credits accept an explicit null customer address", async t => {
   const { config, account, amounts, taxPoint } = await ledger(t, 4000000001);
-  const historical = { reference: "sale-42", issuedAt: taxPoint };
   const customer = { ...amounts.customer, address: null };
   const sale = { ...amounts, customer };
-  const restore = (input: FiscalAmounts = sale) => issueInvoice(config, account, "import", "sale-42", input, historical);
-  await assert.rejects(issueInvoice(config, account, "sale", "sale-42", sale), /Invalid fiscal address/);
+  const issue = (input: FiscalAmounts = sale) => issueInvoice(config, account, "payment", "sale-42", input);
   const french = { ...config, seller: { ...config.seller, country: "FR" } };
-  await assert.rejects(issueInvoice(french, account, "import", "sale-42", sale, historical), /Invalid fiscal address/);
-  await assert.rejects(restore({ ...sale, customer: { ...customer, address: " " } }), /Invalid fiscal address/);
-  await assert.rejects(restore({ ...sale, customer: { ...customer, name: " " } }), /Invalid fiscal customer/);
-  await assert.rejects(restore({ ...sale, customer: { ...customer, country: "" } }), /Invalid fiscal customer/);
-  const original = await restore();
+  await assert.rejects(issueInvoice(french, account, "payment", "sale-42", sale, taxPoint), /Invalid fiscal address/);
+  await assert.rejects(issue({ ...sale, customer: { ...customer, address: " " } }), /Invalid fiscal address/);
+  await assert.rejects(issue({ ...sale, customer: { ...customer, name: " " } }), /Invalid fiscal customer/);
+  await assert.rejects(issue({ ...sale, customer: { ...customer, country: "" } }), /Invalid fiscal customer/);
+  const original = await issue();
   assert.equal(original.number, "4000000001");
   assert.deepEqual(original.customer, customer);
-  assert.deepEqual(await restore(), original);
-  await assert.rejects(restore(amounts), /replay/);
+  assert.deepEqual(await issue(), original);
+  await assert.rejects(issue(amounts), /replay/);
 
   const refund = () => issueCredit(config, account, "refund", "sale-42", original,
     { source: "refund-42", amount: 300, reason: "Refund", taxPoint });
   const credit = await refund();
-  assert.deepEqual(credit.original?.historical, historical);
-  assert.equal(credit.historical, undefined);
+  assert.equal(credit.original?.issuedAt, original.issuedAt);
   assert.deepEqual(credit.customer, customer);
   assert.deepEqual(await refund(), credit);
   for (const doc of [original, credit])
@@ -85,49 +82,42 @@ test("only historical Bulgarian sales and their credits accept an explicit null 
   assert.equal(csv.match(/;"Example Buyer";"BG";"";/g)?.length, 2);
 });
 
-test("historical sales retain their issue dates and replay identities", async t => {
+test("explicit invoice dates preserve chronology and replay the original document", async t => {
   const { config, account, amounts, issue, taxPoint: now } = await ledger(t, 4000000001);
   const issuedAt = Date.UTC(2025, 5, 30, 12) / 1000;
-  const historical = { reference: "sale-42", issuedAt };
-  const sale = { ...amounts, taxPoint: issuedAt - 60 };
-  const restore = (ref: string, date = issuedAt) =>
-    issueInvoice(config, account, "import_" + ref, ref, sale, { reference: ref, issuedAt: date });
+  const sale = { ...amounts, taxPoint: issuedAt - 60, internalNote: "private" };
+  const dated = (ref: string, date = issuedAt) =>
+    issueInvoice(config, account, "payment_" + ref, ref, sale, date);
 
-  for (const date of [0, -1, now + 1, issuedAt + 0.1])
-    await assert.rejects(restore("sale-42", date), /Invalid historical invoice/);
-  for (const reference of ["", " ", "sale\n42", "sale-42 ", "x".repeat(513)])
-    await assert.rejects(restore(reference), /Invalid historical invoice/);
-  const forged = { ...historical, override: true };
-  await assert.rejects(issueInvoice(config, account, "evt", "sale-42", sale, forged), /Invalid historical invoice/);
+  for (const date of [0, -1, now + 1, issuedAt + 0.1, NaN, Infinity, issuedAt * 1000])
+    await assert.rejects(dated("sale-42", date), /Invalid invoice issue date/);
 
-  const first = await restore("sale-42");
+  const first = await dated("sale-42");
   assert.equal(first.number, "4000000001");
   assert.equal(first.taxPoint, sale.taxPoint);
   assert.equal(first.issuedAt, issuedAt);
-  assert.deepEqual(first.historical, historical);
+  assert.equal("historical" in first, false);
+  assert.equal("internalNote" in first, false);
   const pdf = await readDocumentPdf(config, account.id, first.number);
   assert.ok(pdf);
   assert.equal((await PDFDocument.load(pdf)).getCreationDate()?.getTime(), issuedAt * 1000);
-  assert.equal((await restore("sale-43")).number, "4000000002");
-  await assert.rejects(restore("late", issuedAt - 1), /precedes/);
+  assert.equal((await dated("sale-43")).number, "4000000002");
+  await assert.rejects(dated("late", issuedAt - 1), /Invoice precedes the last fiscal document/);
   t.mock.timers.tick(60_000);
   const current = await issue();
   assert.equal(current.number, "4000000003");
   assert.equal(current.issuedAt, now + 60);
-  assert.equal(current.historical, undefined);
-  assert.deepEqual(await restore("sale-42"), first);
-  await assert.rejects(restore("sale-42", issuedAt + 1), /replay/);
-  await assert.rejects(issueInvoice(config, account, "evt", "sale-42", sale, { ...historical, reference: "other" }), /replay/);
-  await assert.rejects(issueInvoice(config, account, "evt", "sale-42", amounts, historical), /replay/);
-  await assert.rejects(issueInvoice(config, account, "evt", "sale-42", sale), /replay/);
-  await assert.rejects(restore("in_sale"), /replay/);
+  assert.deepEqual(await dated("sale-42"), first);
+  assert.deepEqual(await issueInvoice(config, account, "evt", "sale-42", sale), first);
+  await assert.rejects(dated("sale-42", issuedAt + 1), /replay/);
+  await assert.rejects(issueInvoice(config, account, "evt", "sale-42", amounts, issuedAt), /replay/);
+  await assert.rejects(issueInvoice(config, account, "evt", "in_sale", amounts, issuedAt), /replay/);
   const journal = await new Response(await salesJournalCsv(config, "2025-06")).text();
   assert.match(journal, /invoice;4000000001/);
   assert.doesNotMatch(journal, /invoice;4000000003/);
   const credit = await issueCredit(config, account, "refund", "sale-42", first,
     { source: "refund-42", amount: sale.gross, reason: "Refund", taxPoint: now });
   assert.equal(credit.issuedAt, now + 60);
-  assert.equal(credit.historical, undefined);
   assert.equal(credit.original?.issuedAt, issuedAt);
 });
 

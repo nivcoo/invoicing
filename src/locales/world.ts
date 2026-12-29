@@ -3,7 +3,6 @@ import type { Vocabulary } from "../labels.js";
 export const world = {
   zh: {
     locale: "zh-CN",
-    historicalImport: "历史数据导入",
     invoice: "发票",
     credit: "贷项通知单",
     number: "编号",
@@ -33,7 +32,6 @@ export const world = {
   },
   ja: {
     locale: "ja-JP",
-    historicalImport: "過去データのインポート",
     invoice: "請求書",
     credit: "クレジットノート",
     number: "番号",
@@ -63,7 +61,6 @@ export const world = {
   },
   ko: {
     locale: "ko-KR",
-    historicalImport: "과거 데이터 가져오기",
     invoice: "청구서",
     credit: "크레딧 노트",
     number: "번호",
@@ -93,7 +90,6 @@ export const world = {
   },
   ar: {
     locale: "ar",
-    historicalImport: "استيراد بيانات سابقة",
     invoice: "فاتورة",
     credit: "إشعار دائن",
     number: "رقم",
@@ -123,7 +119,6 @@ export const world = {
   },
   hi: {
     locale: "hi-IN",
-    historicalImport: "पुराने डेटा का आयात",
     invoice: "चालान",
     credit: "क्रेडिट नोट",
     number: "संख्या",
@@ -153,7 +148,6 @@ export const world = {
   },
   bn: {
     locale: "bn-BD",
-    historicalImport: "পুরোনো তথ্য আমদানি",
     invoice: "চালান",
     credit: "ক্রেডিট নোট",
     number: "নম্বর",
