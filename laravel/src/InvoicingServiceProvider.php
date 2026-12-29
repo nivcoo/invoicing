@@ -39,7 +39,7 @@ final class InvoicingServiceProvider extends ServiceProvider
         }
 
         $this->commands([CheckCommand::class, CollectRatesCommand::class, JournalCommand::class, VatCommand::class]);
-        if ($this->app['config']->get('invoicing.schedule_rates')) {
+        if ($this->app['config']->get('invoicing.seller.country') === 'BG') {
             $this->callAfterResolving(Schedule::class, static function (Schedule $schedule): void {
                 $schedule->command('invoicing:collect-rates')->cron('0 17-22 * * *')
                     ->timezone('Europe/Sofia')->withoutOverlapping(10)->runInBackground();

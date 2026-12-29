@@ -80,7 +80,7 @@ $invoices = FiscalDocument::forAccount($accountId)->invoices()
     ->latest('number')->paginate(20, ['number', 'invoice_ref', 'issued_at', 'gross', 'currency']);
 ```
 
-`creditNotes()` filtre les avoirs. Les relations `original` et `credits` relient les pièces. Réserver les exports à la comptabilité et programmer la collecte des cours si nécessaire.
+`creditNotes()` filtre les avoirs. Les relations `original` et `credits` relient les pièces. Réserver les exports à la comptabilité.
 
 ```sh
 php artisan invoicing:journal 2026-09 > ventes.csv
@@ -90,7 +90,7 @@ php artisan invoicing:collect-rates
 
 ### Collecte et reprise des cours BCE
 
-Pour activer la collecte avec le planificateur Laravel, définir `INVOICING_SCHEDULE_RATES=true` ou `'schedule_rates' => true` dans la configuration du paquet. Lancer `php artisan schedule:run` chaque minute. Le paquet programme une tentative à chaque heure pleine de 17 h à 22 h à Sofia. Retirer toute planification manuelle de la même commande. La collecte automatique est désactivée par défaut.
+Avec `INVOICING_SELLER_COUNTRY=BG`, le paquet programme automatiquement la collecte à chaque heure pleine de 17 h à 22 h à Sofia. Lancer `php artisan schedule:run` chaque minute et retirer toute planification manuelle de la même commande. Le profil français ne programme aucune collecte.
 
 Avant la reprise de ventes en devises, inclure toutes les ventes concernées, y compris celles déjà préparées lors d’une exécution interrompue.
 

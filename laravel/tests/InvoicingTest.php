@@ -31,7 +31,7 @@ final class InvoicingTest extends TestCase
 
     protected function defineEnvironment($app): void
     {
-        $app['config']->set('invoicing.schedule_rates', true);
+        $app['config']->set('invoicing.seller.country', 'BG');
     }
 
     protected function setUp(): void
@@ -86,7 +86,7 @@ final class InvoicingTest extends TestCase
         ]);
     }
 
-    public function test_laravel_can_schedule_the_rate_collector(): void
+    public function test_laravel_automatically_schedules_the_rate_collector_for_bulgarian_sellers(): void
     {
         $events = collect(app(Schedule::class)->events())->filter(
             fn ($event) => str_contains((string) $event->command, 'invoicing:collect-rates')
