@@ -147,20 +147,34 @@ final class InvoicingTest extends TestCase
     public function test_bulgarian_sales_and_credits_preserve_an_explicitly_missing_customer_address(): void
     {
         $customer = ['name' => 'Buyer', 'address' => null, 'country' => 'BG'];
-        $options = ['issuedAt' => 1782864000, 'customer' => $customer];
+        $saleData = ['customer' => $customer];
+        $this->assertThrows(fn () => $this->sale($saleData), InvoicingException::class);
+        $dated = ['issuedAt' => 1782864000] + $saleData;
+        $this->assertThrows(fn () => $this->sale($dated), InvoicingException::class);
+        foreach ([[], true, 'customer.address', ['customer.name']] as $invalid) {
+            $this->assertThrows(fn () => $this->sale(['allowMissing' => $invalid] + $dated), InvoicingException::class);
+        }
+
+        $options = ['allowMissing' => ['customer.address']] + $dated;
         $sale = $this->sale($options);
         self::assertSame('0000000001', $sale['number']);
         self::assertNull($sale['customer']['address']);
         self::assertSame($sale, $this->sale($options));
-        self::assertNull(FiscalDocument::forAccount(42)->sole()->snapshot['customer']['address']);
+        $snapshot = FiscalDocument::forAccount(42)->sole()->snapshot;
+        self::assertNull($snapshot['customer']['address']);
+        self::assertArrayNotHasKey('allowMissing', $snapshot);
         self::assertStringContainsString(';"Buyer";"BG";"";', Invoicing::journal('2026-07'));
 
         $credit = $this->credit();
         self::assertSame($sale['issuedAt'], $credit['original']['issuedAt']);
         self::assertNull($credit['customer']['address']);
+        self::assertArrayNotHasKey('allowMissing', $credit);
         self::assertStringStartsWith('%PDF-', Invoicing::pdf(42, $credit['number']));
 
-        $current = $this->sale(['invoiceRef' => 'order-2', 'eventRef' => 'payment-2', 'customer' => $customer]);
+        $current = $this->sale([
+            'invoiceRef' => 'order-2', 'eventRef' => 'payment-2', 'customer' => $customer,
+            'allowMissing' => ['customer.address'],
+        ]);
         self::assertNull($current['customer']['address']);
         self::assertGreaterThanOrEqual($credit['issuedAt'], $current['issuedAt']);
     }

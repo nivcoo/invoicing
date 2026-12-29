@@ -7,7 +7,7 @@ import { documentLabels } from "./labels.js";
 import { discountLabel, itemLabel } from "./locales/categories.js";
 import { documentTaxes } from "./tax.js";
 import { invoiceTotals } from "./pricing.js";
-import { checkCustomer, operationKind, supportsCurrency, type FiscalBrand, type FiscalCustomer, type FiscalDocument } from "./model.js";
+import { checkCustomer, operationKind, supportsCurrency, type FiscalBrand, type FiscalCustomer, type FiscalDocument, type OptionalInvoiceField } from "./model.js";
 import { toEuroMinor, validateEuroRate } from "./exchange.js";
 
 const margin = 40;
@@ -20,7 +20,7 @@ const calendar = (timeZone: string) => new Intl.DateTimeFormat("en-GB", {
 const sofia = calendar("Europe/Sofia");
 const paris = calendar("Europe/Paris");
 
-function checkDocument(doc: FiscalDocument) {
+function checkDocument(doc: FiscalDocument, allowMissing?: readonly OptionalInvoiceField[]) {
   const currency = doc.currency.toLowerCase();
   if (!isInvoiceNumber(doc.seller.country, doc.number) || !supportsCurrency(doc.seller.country, currency) ||
       (currency === "eur" ? doc.euro !== undefined : !doc.euro) || !doc.lines.length ||
@@ -29,7 +29,7 @@ function checkDocument(doc: FiscalDocument) {
           doc.mentions.some((note) => typeof note !== "string" || !note.trim() || note.length > 1024))))
     throw new Error("Invalid fiscal document");
   if (typeof doc.seller.address !== "string" || !doc.seller.address.trim()) throw new Error("Invalid fiscal address");
-  checkCustomer(doc.customer, doc.seller.country);
+  checkCustomer(doc.customer, doc.seller.country, allowMissing);
   if (doc.original && (!isInvoiceNumber(doc.seller.country, doc.original.number) || doc.number === doc.original.number ||
       doc.original.issuedAt > doc.issuedAt))
     throw new Error("Invalid credit note reference");
@@ -59,9 +59,10 @@ function checkDocument(doc: FiscalDocument) {
   }
 }
 
-export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand): Promise<Uint8Array> {
+export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
+  options: { allowMissing?: readonly OptionalInvoiceField[] } = {}): Promise<Uint8Array> {
   const format = documentFormat(doc.seller.country, doc.format);
-  checkDocument(doc);
+  checkDocument(doc, options.allowMissing);
   const [{ PDFDocument, PageSizes, rgb }, { documentText }] = await Promise.all([
     import("pdf-lib"), import("./text.js"),
   ]);

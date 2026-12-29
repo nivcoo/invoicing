@@ -52,10 +52,14 @@ function ledger(t: TestContext, settings: object = config) {
   return run.bind(null, url);
 }
 
-test("the CLI accepts null customer addresses for Bulgarian sales with or without an explicit date", t => {
+test("the CLI accepts a null Bulgarian customer address only when listed in allowMissing", t => {
   const call = ledger(t);
   const sale = { ...invoice, customer: { ...invoice.customer, address: null } };
-  const dated = { ...sale, taxPoint: taxPoint - 120, issuedAt: taxPoint - 60 };
+  const dated = { ...sale, taxPoint: taxPoint - 120, issuedAt: taxPoint - 60, allowMissing: ["customer.address"] };
+  call("invoice", sale, false);
+  call("invoice", { ...sale, allowMissingCustomerAddress: true }, false);
+  for (const allowMissing of [undefined, [], null, true, "customer.address", ["customer.name"], ["customer.address", "seller.address"]])
+    call("invoice", { ...dated, allowMissing }, false);
   for (const address of [undefined, "", " "])
     call("invoice", { ...dated, customer: { ...sale.customer, address } }, false);
   for (const field of ["name", "country"])
@@ -66,9 +70,10 @@ test("the CLI accepts null customer addresses for Bulgarian sales with or withou
   assert.equal(issued.customer.address, null);
   assert.equal(issued.issuedAt, dated.issuedAt);
   assert.equal("historical" in issued, false);
+  assert.equal("allowMissing" in issued, false);
   assert.deepEqual(call("invoice", dated), issued);
   call("invoice", { ...dated, issuedAt: dated.issuedAt + 1 }, false);
-  const current = call("invoice", { ...sale, invoiceRef: "order-2", eventRef: "payment-2" });
+  const current = call("invoice", { ...sale, allowMissing: dated.allowMissing, invoiceRef: "order-2", eventRef: "payment-2" });
   assert.equal(current.customer.address, null);
   assert.ok(current.issuedAt >= taxPoint);
 });
@@ -162,7 +167,7 @@ test("the CLI preserves French terms and prefix when issuing a credit note", t =
     vatOnDebits: true, earlyPaymentDiscount: "Néant", dueAt: taxPoint, serviceAt: taxPoint,
   };
   const order = { ...invoice, config: settings, customer: { name: "Buyer", country: "FR", address: "Lyon" }, france };
-  call("invoice", { ...order, customer: { ...order.customer, address: null } }, false);
+  call("invoice", { ...order, allowMissing: ["customer.address"], customer: { ...order.customer, address: null } }, false);
   const sale = call("invoice", order);
   assert.equal(sale.number, "EX-0001");
   assert.equal(sale.format.pageSize, "Letter");

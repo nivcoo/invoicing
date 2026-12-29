@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { fiscalPosition, seriesFor, verifySeries, type FiscalAccount, type FiscalLedger, type Invoicing } from "./config.js";
 import {
-  checkCustomer, supportsCurrency, type CreditAllocation, type FiscalAmounts, type IssuedDocument,
+  checkCustomer, supportsCurrency, type CreditAllocation, type FiscalAmounts, type IssuedDocument, type OptionalInvoiceField,
 } from "./model.js";
 import { loadEuroRate, toEuroMinor } from "./exchange.js";
 import { renderDocument } from "./pdf.js";
@@ -10,12 +10,16 @@ import { documentFormat } from "./format.js";
 import { creditAmounts, type CreditedLine } from "./amounts.js";
 import { identifier, testFlag } from "./database.js";
 
-interface Issue {
+export interface InvoiceOptions {
+  issuedAt?: number;
+  allowMissing?: readonly OptionalInvoiceField[];
+}
+
+interface Issue extends InvoiceOptions {
   source: string;
   invoice: string;
   event: string;
   amounts: FiscalAmounts;
-  issuedAt?: number;
 }
 
 export interface Adjustment {
@@ -115,7 +119,7 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
   const { issuedAt } = issue;
   if (issuedAt !== undefined && (!Number.isSafeInteger(issuedAt) || issuedAt < 1 || issuedAt > Math.floor(Date.now() / 1000)))
     throw new Error("Invalid invoice issue date");
-  if (!credit) checkCustomer(issue.amounts.customer, config.seller.country);
+  if (!credit) checkCustomer(issue.amounts.customer, config.seller.country, issue.allowMissing);
   const lastNumber = await verifySeries(config, true);
   if (credit) {
     const original = await documentInSeries(config, account, issue.invoice, issue.invoice, lastNumber);
@@ -190,7 +194,9 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
         ...(credit.adjustment.allocations ? { allocations: credit.adjustment.allocations } : {}),
       } : null,
     };
-    const pdf = await renderDocument(doc, credit ? creditBrand(credit.original, config.brand) : config.brand);
+    const pdf = await renderDocument(doc, credit ? creditBrand(credit.original, config.brand) : config.brand, {
+      allowMissing: credit?.original.customer.address === null ? ["customer.address"] : issue.allowMissing,
+    });
     if (pdf.byteLength > 1500000) throw new Error("Fiscal PDF too large");
     if (await insertDocument(config, account, issue, doc, pdf, position.next, lastNumber)) {
       await deliver(config, account, doc);
@@ -232,9 +238,13 @@ async function insertDocument(config: Invoicing, account: FiscalAccount, issue: 
   return result.meta.changes > 0;
 }
 
-export function issueInvoice(config: Invoicing, account: FiscalAccount, event: string, invoice: string,
-  amounts: FiscalAmounts, issuedAt?: number) {
-  return persist(config, account, { event, source: invoice, invoice, amounts, issuedAt });
+export async function issueInvoice(config: Invoicing, account: FiscalAccount, event: string, invoice: string,
+  amounts: FiscalAmounts, options: InvoiceOptions = {}) {
+  if (!options || typeof options !== "object" || Array.isArray(options) ||
+      Object.keys(options).some(key => key !== "issuedAt" && key !== "allowMissing"))
+    throw new Error("Invalid invoice options");
+  const { issuedAt, allowMissing } = options;
+  return persist(config, account, { event, source: invoice, invoice, amounts, issuedAt, allowMissing });
 }
 
 export async function issueCredit(config: Invoicing, account: FiscalAccount, event: string, invoice: string,

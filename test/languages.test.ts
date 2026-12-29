@@ -41,7 +41,6 @@ test("localized invoices and credits retain the issuer language and render with 
     for (const code of translationLanguages) {
       for (const credit of [false, true]) {
         const doc = sample(country, code, credit);
-        if (country === "BG") doc.customer.address = null;
         const { primary, secondary } = documentLabels(doc.format!.language);
         const kind = credit ? "credit" : "invoice";
         const pdf = await PDFDocument.load(await renderDocument(doc, brand));
@@ -51,6 +50,21 @@ test("localized invoices and credits retain the issuer language and render with 
         assert.equal(primary.locale, country === "FR" ? "fr-FR" : "bg-BG");
       }
     }
+  }
+});
+
+test("rendering a null customer address requires a Bulgarian seller and an explicit exception", async () => {
+  const brand = { ...await pdfAssets(logo, []), name: "Démo", footer: "Démo" };
+  const options = { allowMissing: ["customer.address"] } as const;
+  for (const credit of [false, true]) {
+    const doc = sample("BG", "en", credit);
+    doc.customer.address = null;
+    await assert.rejects(renderDocument(doc, brand), /Invalid fiscal address/);
+    const pdf = await PDFDocument.load(await renderDocument(doc, brand, options));
+    assert.equal(pdf.getPageCount(), 1);
+    const french = sample("FR", "en", credit);
+    french.customer.address = null;
+    await assert.rejects(renderDocument(french, brand, options), /Invalid fiscal address/);
   }
 });
 

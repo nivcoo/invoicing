@@ -73,13 +73,15 @@ async function exerciseLedger(pool: Pool) {
   };
   const issuedAt = Math.floor(Date.now() / 1000) - 86400;
   const saleAmounts = { ...amounts, customer: { ...amounts.customer, address: null } };
-  const issue = (ref: string) => issueInvoice(config, account, "evt_" + ref, ref, saleAmounts, issuedAt);
+  const options = { issuedAt, allowMissing: ["customer.address"] } as const;
+  const issue = (ref: string) => issueInvoice(config, account, "evt_" + ref, ref, saleAmounts, options);
   const [sale, replay, other] = await Promise.all([issue("sale"), issue("sale"), issue("other")]);
   assert.deepEqual(replay, sale);
   assert.equal(sale.issuedAt, issuedAt);
   assert.equal(sale.customer.address, null);
+  assert.equal("allowMissing" in sale, false);
   assert.equal(other.issuedAt, issuedAt);
-  await assert.rejects(issueInvoice(config, account, "evt_old", "old", amounts, issuedAt - 1),
+  await assert.rejects(issueInvoice(config, account, "evt_old", "old", amounts, { issuedAt: issuedAt - 1 }),
     /Invoice precedes the last fiscal document/);
   assert.deepEqual([sale.number, other.number].sort(), ["3000000001", "3000000002"]);
   assert.equal(await fiscalInvoiceNumber(config, account.id, "sale"), sale.number);

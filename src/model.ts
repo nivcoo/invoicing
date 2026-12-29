@@ -46,11 +46,16 @@ export interface FiscalParty {
 
 export type FiscalCustomer = Omit<FiscalParty, "address"> & { address: string | null };
 
-export function checkCustomer(customer: FiscalCustomer, sellerCountry: string) {
+const optionalFields = ["customer.address"] as const;
+export type OptionalInvoiceField = typeof optionalFields[number];
+
+export function checkCustomer(customer: FiscalCustomer, sellerCountry: string, allowMissing: readonly OptionalInvoiceField[] = []) {
+  if (!Array.isArray(allowMissing) || allowMissing.some(field => !optionalFields.includes(field)))
+    throw new Error("Invalid invoice options");
   if (typeof customer.name !== "string" || !customer.name.trim() ||
       typeof customer.country !== "string" || !/^[A-Z]{2}$/.test(customer.country))
     throw new Error("Invalid fiscal customer");
-  if (customer.address === null && sellerCountry === "BG") return;
+  if (customer.address === null && sellerCountry === "BG" && allowMissing.includes("customer.address")) return;
   if (typeof customer.address !== "string" || !customer.address.trim()) throw new Error("Invalid fiscal address");
 }
 

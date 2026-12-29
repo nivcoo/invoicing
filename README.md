@@ -376,17 +376,19 @@ const total = invoiceTotals([line]);
 
 ### Date d’émission
 
-Le registre utilise par défaut la date de l’émission. Pour renseigner une date d’émission documentée, fournir `issuedAt` en secondes Unix à la racine de la vente Laravel ou JSON. En JavaScript, passer ce nombre en sixième argument de `issueInvoice`. La date de paiement ne suffit pas à établir une date d’émission. Les avoirs sont datés au moment de leur émission.
+Le registre utilise par défaut la date de l’émission. Pour renseigner une date d’émission documentée, fournir `issuedAt` en secondes Unix à la racine de la vente Laravel ou JSON. En JavaScript, transmettre `{ issuedAt }` en sixième argument de `issueInvoice`. La date de paiement ne suffit pas à établir une date d’émission. Les avoirs sont datés au moment de leur émission.
 
 Une date future ou antérieure à la dernière pièce du registre est refusée. Plusieurs pièces peuvent partager la même seconde. Une nouvelle demande pour la même vente conserve le numéro, la date et le PDF initial. Garder les mêmes références, le même `taxPoint` et la même date si elle est fournie.
 
 ### Adresse du client
 
-Le nom et le pays du client sont obligatoires. Pour un vendeur bulgare, le moteur accepte une valeur explicite `customer.address: null`. Le PDF indique alors le pays seul sous le nom et la colonne d’adresse du journal reste vide. Ce choix technique ne dispense pas de vérifier les mentions obligatoires avant émission. L’adresse du vendeur reste obligatoire.
+Par défaut, le nom, le pays et l’adresse du client sont obligatoires. Pour une facture d’un vendeur bulgare, l’application peut fournir explicitement `customer.address: null` et `allowMissing: ["customer.address"]` après vérification des obligations applicables. En PHP et JSON, placer l’option à la racine de la vente. En JavaScript, utiliser le sixième argument de `issueInvoice` ou le troisième de `renderDocument`.
+
+La liste est vide par défaut. Seul `customer.address` est accepté et un nom inconnu provoque une erreur. Construire la liste côté serveur pour la seule vente concernée. Elle ne modifie aucun autre contrôle et ne figure ni dans le PDF ni dans le registre. Le PDF indique le pays seul sous le nom et la colonne d’adresse du journal reste vide. Un avoir conserve les coordonnées de la facture initiale. Une chaîne vide ou un champ absent est refusé.
 
 ### Passage à la version 3
 
-Le sixième argument JavaScript est désormais un nombre facultatif. En PHP et JSON, transmettre la date directement dans `issuedAt`. Utiliser `invoiceRef` pour identifier la vente et `eventRef` pour l’événement. Les commandes `invoice` et `credit` refusent les champs inconnus. Le schéma SQL reste identique et les documents déjà numérotés restent intacts.
+Le sixième argument JavaScript accepte uniquement les options facultatives `issuedAt` et `allowMissing`. En PHP et JSON, transmettre la date directement dans `issuedAt`. Utiliser `invoiceRef` pour identifier la vente et `eventRef` pour l’événement. Les commandes `invoice` et `credit` refusent les champs inconnus. Le schéma SQL reste identique et les documents déjà numérotés restent intacts.
 
 ### Avoirs partiels ou complets
 

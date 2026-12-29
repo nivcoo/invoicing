@@ -253,7 +253,10 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
     fields<Input>(input, [
       "config", "accountId", "invoiceRef", "eventRef", "taxPoint", "issuedAt", "status", "brand", "language", "presentation",
       "currency", "customer", "taxReason", "taxBasis", "mentions", "euConsumerVat", "france", "lines", "totals",
+      "allowMissing",
     ]);
+    const { allowMissing } = input;
+    if (allowMissing !== undefined && !Array.isArray(allowMissing)) throw new RequestError("Invalid invoice options");
     const issuedAt = input.issuedAt === undefined ? undefined : integer(input.issuedAt, "issuedAt");
     const amounts = invoiceAmounts(input, country, taxPoint);
     const overrides = fields<Presentation>(input.presentation ?? {}, ["brand", "language", "name", "footer", "format"]);
@@ -267,7 +270,7 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
       "customerType", "customerSiren", "serviceAt", "customerBillingAddress", "sellerBillingAddress",
       "purchaseOrder", "dueAt", "earlyPaymentDiscount", "latePaymentRate",
     ]);
-    const document = await issueInvoice(issuance, account, event, invoice, amounts, issuedAt);
+    const document = await issueInvoice(issuance, account, event, invoice, amounts, { issuedAt, allowMissing });
     if (input.status === "paid") await settleInvoice(config, accountId, invoice, input.status);
     return document;
   }
@@ -344,7 +347,7 @@ async function main() {
 
 const publicErrors = new Set([
   "Fiscal brand mismatch", "Invalid fiscal brand", "Invalid fiscal logo dimensions",
-  "Invalid invoice issue date", "Invoice precedes the last fiscal document",
+  "Invalid invoice options", "Invalid fiscal address", "Invalid invoice issue date", "Invoice precedes the last fiscal document",
   "Invalid ECB publication date", "Invalid or ambiguous ECB publication", "Invalid ECB exchange rate",
   "Conflicting ECB publications",
   "Fiscal series mismatch", "Fiscal series exhausted", "Fiscal replay mismatch", "Fiscal document identity mismatch",
