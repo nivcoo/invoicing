@@ -54,6 +54,37 @@ async function ledger(t: TestContext, firstNumber: number, country = "BG", numbe
   return { sqlite, config, account, notices, taxPoint, issue, amounts };
 }
 
+test("only historical Bulgarian sales and their credits accept an explicit null customer address", async t => {
+  const { config, account, amounts, taxPoint } = await ledger(t, 4000000001);
+  const historical = { reference: "sale-42", issuedAt: taxPoint };
+  const customer = { ...amounts.customer, address: null };
+  const sale = { ...amounts, customer };
+  const restore = (input: FiscalAmounts = sale) => issueInvoice(config, account, "import", "sale-42", input, historical);
+  await assert.rejects(issueInvoice(config, account, "sale", "sale-42", sale), /Invalid fiscal address/);
+  const french = { ...config, seller: { ...config.seller, country: "FR" } };
+  await assert.rejects(issueInvoice(french, account, "import", "sale-42", sale, historical), /Invalid fiscal address/);
+  await assert.rejects(restore({ ...sale, customer: { ...customer, address: " " } }), /Invalid fiscal address/);
+  await assert.rejects(restore({ ...sale, customer: { ...customer, name: " " } }), /Invalid fiscal customer/);
+  await assert.rejects(restore({ ...sale, customer: { ...customer, country: "" } }), /Invalid fiscal customer/);
+  const original = await restore();
+  assert.equal(original.number, "4000000001");
+  assert.deepEqual(original.customer, customer);
+  assert.deepEqual(await restore(), original);
+  await assert.rejects(restore(amounts), /replay/);
+
+  const refund = () => issueCredit(config, account, "refund", "sale-42", original,
+    { source: "refund-42", amount: 300, reason: "Refund", taxPoint });
+  const credit = await refund();
+  assert.deepEqual(credit.original?.historical, historical);
+  assert.equal(credit.historical, undefined);
+  assert.deepEqual(credit.customer, customer);
+  assert.deepEqual(await refund(), credit);
+  for (const doc of [original, credit])
+    assert.ok(await readDocumentPdf(config, account.id, doc.number));
+  const csv = await new Response(await salesJournalCsv(config, "2026-09")).text();
+  assert.equal(csv.match(/;"Example Buyer";"BG";"";/g)?.length, 2);
+});
+
 test("historical sales retain their issue dates and replay identities", async t => {
   const { config, account, amounts, issue, taxPoint: now } = await ledger(t, 4000000001);
   const issuedAt = Date.UTC(2025, 5, 30, 12) / 1000;

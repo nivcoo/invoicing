@@ -44,6 +44,16 @@ export interface FiscalParty {
   registration: string | null;
 }
 
+export type FiscalCustomer = Omit<FiscalParty, "address"> & { address: string | null };
+
+export function checkCustomer(customer: FiscalCustomer, sellerCountry: string, historical?: HistoricalInvoice) {
+  if (typeof customer.name !== "string" || !customer.name.trim() ||
+      typeof customer.country !== "string" || !/^[A-Z]{2}$/.test(customer.country))
+    throw new Error("Invalid fiscal customer");
+  if (customer.address === null && sellerCountry === "BG" && historical) return;
+  if (typeof customer.address !== "string" || !customer.address.trim()) throw new Error("Invalid fiscal address");
+}
+
 export interface FiscalLine {
   description: string;
   kind: "goods" | "services";
@@ -72,7 +82,7 @@ export function supportsCurrency(country: string, currency: string) {
 }
 
 export interface FiscalAmounts {
-  customer: FiscalParty;
+  customer: FiscalCustomer;
   currency: string;
   taxPoint: number;
   /** Cross-border EU consumer service. Country is the VAT jurisdiction at supply. */
@@ -117,7 +127,13 @@ export interface FiscalDocument extends FiscalAmounts {
   issuedAt: number;
   test: boolean;
   seller: FiscalParty;
-  original: { number: string; issuedAt: number; reason: string; allocations?: CreditAllocation[] } | null;
+  original: {
+    number: string;
+    issuedAt: number;
+    reason: string;
+    historical?: HistoricalInvoice;
+    allocations?: CreditAllocation[];
+  } | null;
 }
 
 export interface IssuedDocument extends FiscalDocument {

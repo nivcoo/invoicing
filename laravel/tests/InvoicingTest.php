@@ -144,6 +144,26 @@ final class InvoicingTest extends TestCase
         self::assertSame('0000000001', $sale['number']);
     }
 
+    public function test_historical_sales_and_credits_preserve_an_explicitly_missing_customer_address(): void
+    {
+        $customer = ['name' => 'Buyer', 'address' => null, 'country' => 'BG'];
+        $this->assertThrows(fn () => $this->sale(['customer' => $customer]), InvoicingException::class);
+
+        $historical = ['reference' => 'order-1', 'issuedAt' => 1782864000];
+        $options = ['historical' => $historical, 'customer' => $customer];
+        $sale = $this->sale($options);
+        self::assertSame('0000000001', $sale['number']);
+        self::assertNull($sale['customer']['address']);
+        self::assertSame($sale, $this->sale($options));
+        self::assertNull(FiscalDocument::forAccount(42)->sole()->snapshot['customer']['address']);
+        self::assertStringContainsString(';"Buyer";"BG";"";', Invoicing::journal('2026-07'));
+
+        $credit = $this->credit();
+        self::assertSame($historical, $credit['original']['historical']);
+        self::assertNull($credit['customer']['address']);
+        self::assertStringStartsWith('%PDF-', Invoicing::pdf(42, $credit['number']));
+    }
+
     public function test_historical_sales_keep_their_issue_date_and_source_reference(): void
     {
         $historical = ['reference' => 'sale-1', 'issuedAt' => 1748779200];

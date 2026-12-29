@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { fiscalPosition, seriesFor, verifySeries, type FiscalAccount, type FiscalLedger, type Invoicing } from "./config.js";
-import { supportsCurrency, type CreditAllocation, type FiscalAmounts, type HistoricalInvoice, type IssuedDocument } from "./model.js";
+import {
+  checkCustomer, supportsCurrency, type CreditAllocation, type FiscalAmounts, type HistoricalInvoice, type IssuedDocument,
+} from "./model.js";
 import { loadEuroRate, toEuroMinor } from "./exchange.js";
 import { renderDocument } from "./pdf.js";
 import { brandSnapshot, creditBrand } from "./brand.js";
@@ -118,6 +120,7 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
       Object.keys(historical).length !== 2 || !Number.isSafeInteger(historical.issuedAt) ||
       historical.issuedAt < 1 || historical.issuedAt > Math.floor(Date.now() / 1000)))
     throw new Error("Invalid historical invoice");
+  if (!credit) checkCustomer(issue.amounts.customer, config.seller.country, historical);
   const lastNumber = await verifySeries(config, true);
   if (credit) {
     const original = await documentInSeries(config, account, issue.invoice, issue.invoice, lastNumber);
@@ -140,7 +143,8 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
     if (prior) {
       if (prior.brand.key !== config.brand.key || prior.currency !== issue.amounts.currency ||
           prior.historical?.reference !== historical?.reference || prior.historical?.issuedAt !== historical?.issuedAt ||
-          (historical && prior.taxPoint !== issue.amounts.taxPoint) ||
+          (historical && (prior.taxPoint !== issue.amounts.taxPoint ||
+            (prior.customer.address === null) !== (issue.amounts.customer.address === null))) ||
           (!credit && (prior.net !== issue.amounts.net || prior.vat !== issue.amounts.vat)) ||
           prior.gross !== (credit ? -credit.adjustment.amount : issue.amounts.gross) ||
           (credit?.adjustment.vat !== undefined && prior.vat !== -credit.adjustment.vat) ||
@@ -185,6 +189,7 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
       test: config.test, seller: credit?.original.seller ?? config.seller,
       original: credit ? {
         number: credit.original.number, issuedAt: credit.original.issuedAt, reason: credit.adjustment.reason,
+        ...(credit.original.historical ? { historical: credit.original.historical } : {}),
         ...(credit.adjustment.allocations ? { allocations: credit.adjustment.allocations } : {}),
       } : null,
     };

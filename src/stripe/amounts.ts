@@ -187,7 +187,7 @@ function invoiceInput(invoice: Stripe.Invoice, sellerCountry: string) {
 }
 
 function calculate(invoice: Stripe.Invoice, sellerCountry: string, language: DocumentLanguage,
-  { customer, taxPoint }: Pick<FiscalAmounts, "customer" | "taxPoint">, consumer?: ConsumerTax): FiscalAmounts {
+  { customer, taxPoint }: NonNullable<ReturnType<typeof invoiceInput>>, consumer?: ConsumerTax): FiscalAmounts {
   const { total: gross, total_excluding_tax: net } = invoice;
   const { rate, taxReason, vat } = taxDetails(invoice, customer, sellerCountry, consumer);
   const lines = invoice.lines.data.map((item) => invoiceLine(invoice, item, rate, language));

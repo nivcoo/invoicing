@@ -72,10 +72,12 @@ async function exerciseLedger(pool: Pool) {
     currency: "eur", lines, ...invoiceTotals(lines),
   };
   const issuedAt = Math.floor(Date.now() / 1000) - 86400;
-  const issue = (ref: string) => issueInvoice(config, account, "evt_" + ref, ref, amounts, { reference: ref, issuedAt });
+  const historicalSale = { ...amounts, customer: { ...amounts.customer, address: null } };
+  const issue = (ref: string) => issueInvoice(config, account, "evt_" + ref, ref, historicalSale, { reference: ref, issuedAt });
   const [sale, replay, other] = await Promise.all([issue("sale"), issue("sale"), issue("other")]);
   assert.deepEqual(replay, sale);
   assert.equal(sale.issuedAt, issuedAt);
+  assert.equal(sale.customer.address, null);
   assert.equal(other.historical?.reference, "other");
   await assert.rejects(issueInvoice(config, account, "evt_old", "old", amounts,
     { reference: "old", issuedAt: issuedAt - 1 }), /precedes/);
@@ -94,6 +96,8 @@ async function exerciseLedger(pool: Pool) {
   await assert.rejects(refund("excess", 901), /Invalid fiscal credit/);
   const balance = await refund("balance", 900);
   assert.equal(balance.number, "3000000004");
+  assert.equal(balance.customer.address, null);
+  assert.deepEqual(partial.original?.historical, sale.historical);
   assert.equal(partial.vat + balance.vat, -sale.vat);
   await assert.rejects(refund("extra", 1), /Invalid fiscal credit/);
   await assert.rejects(pool.execute("UPDATE fiscal_documents SET event_ref='changed' WHERE number=?", [sale.number]), /immutable/);
@@ -118,7 +122,9 @@ async function exerciseLedger(pool: Pool) {
   assert.equal(history?.items.find(item => item.number === sale.number)?.status, "paid");
   const journal = await salesJournal(config, 0, balance.issuedAt + 1);
   assert.deepEqual([journal.invoices, journal.credits, journal.open, journal.net, journal.vat], [2, 2, 1, 1000, 200]);
-  assert.match(await new Response(journal.csv()).text(), /"EUR";10,00;2,00;12,00;paid;/);
+  const csv = await new Response(journal.csv()).text();
+  assert.match(csv, /"EUR";10,00;2,00;12,00;paid;/);
+  assert.equal(csv.match(/;"Example Buyer";"FR";"";/g)?.length, 4);
 
   const rate = { date: "2026-09-14", currency: "usd", unitsPerEuro: "1.2000",
     dayPublishedAt: Date.parse("2026-09-15T13:55:03Z") / 1000 } as const;

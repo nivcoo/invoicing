@@ -14,8 +14,8 @@ import {
   collectEuroPublication, documentFormat, euVatQuarterCsv, existingDocument, fiscalHistory, fiscalInvoiceNumber,
   historicalRates, invoiceSeries, invoiceTotals,
   issueCredit, issueInvoice, languageFor, priceLine, readDocumentPdf, salesJournalCsv, settleInvoice,
-  type CreditAllocation, type DocumentFormat, type FiscalAmounts, type FiscalParty, type FrenchTerms, type HistoricalInvoice, type InvoiceDatabase,
-  type FiscalBrand, type InvoiceNumbering, type Invoicing, type PriceLineInput,
+  type CreditAllocation, type DocumentFormat, type FiscalAmounts, type FiscalBrand, type FiscalCustomer, type FiscalParty,
+  type FrenchTerms, type HistoricalInvoice, type InvoiceDatabase, type InvoiceNumbering, type Invoicing, type PriceLineInput,
 } from "./index.js";
 
 type Input = Record<string, unknown>;
@@ -44,11 +44,13 @@ function integer(value: unknown, field: string, minimum = 1) {
   return value;
 }
 
-function party(value: unknown): FiscalParty {
+function party(value: unknown): FiscalParty;
+function party(value: unknown, allowMissingAddress: boolean): FiscalCustomer;
+function party(value: unknown, allowMissingAddress = false): FiscalCustomer {
   const { name, address, country, registration, vatId } = object(value);
   if (typeof country !== "string" || !/^[A-Z]{2}$/.test(country)) throw new RequestError("Invalid country");
   return {
-    name: text(name, "name"), address: text(address, "address"), country,
+    name: text(name, "name"), address: address === null && allowMissingAddress ? null : text(address, "address"), country,
     registration: registration == null ? null : text(registration, "registration"),
     vatId: vatId == null ? null : text(vatId, "vatId"),
   };
@@ -81,7 +83,7 @@ function invoiceAmounts(input: Input, country: string, taxPoint: number): Fiscal
       throw new RequestError("Invoice totals mismatch");
   }
   const amounts: FiscalAmounts = {
-    customer: party(input.customer), currency, taxPoint, lines, ...totals,
+    customer: party(input.customer, country === "BG" && input.historical !== undefined), currency, taxPoint, lines, ...totals,
     taxReason: text(input.taxReason, "taxReason") as FiscalAmounts["taxReason"],
   };
   if (input.taxBasis !== undefined) amounts.taxBasis = text(input.taxBasis, "taxBasis");

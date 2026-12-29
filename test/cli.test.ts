@@ -52,6 +52,22 @@ function ledger(t: TestContext, settings: object = config) {
   return run.bind(null, url);
 }
 
+test("the CLI only accepts an explicit missing address for a historical Bulgarian customer record", t => {
+  const call = ledger(t);
+  const sale = { ...invoice, customer: { ...invoice.customer, address: null } };
+  const archived = { ...sale, historical: { reference: "source-1", issuedAt: taxPoint } };
+  call("invoice", sale, false);
+  for (const address of [undefined, "", " "])
+    call("invoice", { ...archived, customer: { ...sale.customer, address } }, false);
+  for (const field of ["name", "country"])
+    call("invoice", { ...archived, customer: { ...sale.customer, [field]: undefined } }, false);
+  call("invoice", { ...archived, config: { ...config, seller: { ...config.seller, address: null } } }, false);
+  const issued = call("invoice", archived);
+  assert.equal(issued.number, "0000000001");
+  assert.equal(issued.customer.address, null);
+  assert.deepEqual(call("invoice", archived), issued);
+});
+
 test("the CLI checks historical rate arguments without allocating documents", t => {
   const call = ledger(t);
   const rates = { config, taxPoints: [Date.UTC(2025, 6, 1, 11, 59, 59) / 1000], dryRun: true, directory: null };

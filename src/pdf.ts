@@ -7,7 +7,7 @@ import { documentLabels } from "./labels.js";
 import { discountLabel, itemLabel } from "./locales/categories.js";
 import { documentTaxes } from "./tax.js";
 import { invoiceTotals } from "./pricing.js";
-import { operationKind, supportsCurrency, type FiscalBrand, type FiscalDocument, type FiscalParty } from "./model.js";
+import { checkCustomer, operationKind, supportsCurrency, type FiscalBrand, type FiscalCustomer, type FiscalDocument } from "./model.js";
 import { toEuroMinor, validateEuroRate } from "./exchange.js";
 
 const margin = 40;
@@ -28,8 +28,12 @@ function checkDocument(doc: FiscalDocument) {
         (!Array.isArray(doc.mentions) || doc.mentions.length > 32 ||
           doc.mentions.some((note) => typeof note !== "string" || !note.trim() || note.length > 1024))))
     throw new Error("Invalid fiscal document");
-  if (doc.historical && (doc.original || !doc.historical.reference.trim() || doc.historical.issuedAt !== doc.issuedAt))
+  if (typeof doc.seller.address !== "string" || !doc.seller.address.trim()) throw new Error("Invalid fiscal address");
+  const source = doc.original ?? doc;
+  if (doc.historical && doc.original) throw new Error("Invalid historical invoice");
+  if (source.historical && (!source.historical.reference.trim() || source.historical.issuedAt !== source.issuedAt))
     throw new Error("Invalid historical invoice");
+  checkCustomer(doc.customer, doc.seller.country, source.historical);
   if (doc.original && (!isInvoiceNumber(doc.seller.country, doc.original.number) || doc.number === doc.original.number ||
       doc.original.issuedAt > doc.issuedAt))
     throw new Error("Invalid credit note reference");
@@ -183,7 +187,7 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand): P
     y = pageTop;
   }
 
-  function party(p: FiscalParty, label: string, x: number) {
+  function party(p: FiscalCustomer, label: string, x: number) {
     let top = y;
     text(label, x, top, 9, bold, grey, 236);
     top += compact ? 16 : 20;
@@ -194,9 +198,9 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand): P
       }
       top += compact ? 2 : 4;
     };
-    if (!p.address.trim() || !/^[A-Z]{2}$/.test(p.country)) throw new Error("Invalid fiscal address");
     put(p.name, 11, bold);
-    put(p === doc.seller ? p.address : p.address + " · " + p.country);
+    if (p === doc.seller) put(doc.seller.address);
+    else put(p.address === null ? p.country : p.address + " · " + p.country);
     if (p.registration) {
       const registration = frenchIssuer && p.country === "FR" ? "SIREN"
         : !frenchIssuer && p.country !== "BG" ? "Рег. №" : both("registration");

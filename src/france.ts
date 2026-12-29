@@ -1,12 +1,12 @@
 import { translationLanguage } from "./format.js";
 import { categoryLabel, deliveryAddressLabel, deliveryDateLabel, itemDateLabel } from "./locales/categories.js";
 import { terms } from "./locales/terms.js";
-import { operationKind, type FiscalDocument, type FiscalParty, type TranslationLanguage } from "./model.js";
+import { operationKind, type FiscalDocument, type FiscalCustomer, type TranslationLanguage } from "./model.js";
 
 const maxFieldLength = 240;
 const individualForms = ["ei", "entrepreneur individuel"];
 
-function siren(party: FiscalParty) {
+function siren(party: FiscalCustomer) {
   return typeof party.registration === "string" && /^\d{9}$/.test(party.registration) &&
     (party.vatId === null || (typeof party.vatId === "string" && /^FR[0-9A-Z]{2}\d{9}$/.test(party.vatId) &&
       party.vatId.endsWith(party.registration)));
@@ -87,6 +87,7 @@ export function frenchMentions(doc: FiscalDocument) {
   if (france.sellerBillingAddress) lines.push(label("sellerAddress") + " " + france.sellerBillingAddress);
   if (france.customerBillingAddress) lines.push(label("customerAddress") + " " + france.customerBillingAddress);
   const billingAddress = france.customerBillingAddress ?? doc.customer.address;
+  if (!billingAddress) throw new Error("Invalid French billing details");
   if (kind !== "services" && france.deliveryAddress && normalized(france.deliveryAddress) !== normalized(billingAddress))
     lines.push(bilingual(deliveryAddressLabel) + " " + france.deliveryAddress);
   if (france.purchaseOrder) lines.push(label("order") + " " + france.purchaseOrder);

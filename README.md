@@ -388,6 +388,10 @@ Importer les factures dans l’ordre chronologique avant de reprendre l’émiss
 
 Chaque facture reçoit un numéro dans la série du registre. Sa date d’émission d’origine détermine sa place dans le journal. Le PDF indique la date d’émission d’origine et signale la reprise historique. La référence source reste dans l’instantané du registre. Les avoirs restent datés du jour de leur émission.
 
+Pour une pièce existante d’un vendeur bulgare dont la source ne contient aucune adresse client, faire confirmer par la comptabilité que la reprise sans adresse est possible. Dans ce seul cas, envoyer explicitement `customer.address: null` avec `historical`, le nom et le pays vérifiés du client. L’application doit déterminer l’éligibilité de la pièce à partir des données d’origine. Le moteur refuse une adresse absente du message ou vide.
+
+Le PDF de la facture et celui des avoirs liés affichent alors le pays seul sous le nom. Le registre conserve `null` et la colonne d’adresse du journal reste vide. Les ventes courantes et l’adresse du vendeur exigent toujours une adresse renseignée. En TypeScript, tenir compte de `FiscalCustomer.address` de type `string | null` lors de la lecture des pièces.
+
 ### Avoirs partiels ou complets
 
 Fournir la référence de la vente d’origine et une nouvelle `source` stable par avoir. `amount` est le montant TTC positif à créditer. Le registre relit la facture originale et les avoirs antérieurs, puis émet les montants négatifs. Pour retrouver la facture de l’exemple, appeler `existingDocument(config, account, "commande-42", "commande-42")`.
