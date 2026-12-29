@@ -102,7 +102,8 @@ final class InvoicingTest extends TestCase
     {
         $rates = app(HistoricalRates::class);
         $rates->includeSale(['currency' => 'eur']);
-        self::assertSame([], $rates->prepare());
+        self::assertSame([], $rates->prepare(dailyRateFallback: true));
+        self::assertSame([], $rates->dailyDates());
         $this->assertThrows(fn () => $rates->includeSale(['currency' => 'usd']), InvoicingException::class);
 
         $time = strtotime('2025-07-01 17:00:00 UTC');

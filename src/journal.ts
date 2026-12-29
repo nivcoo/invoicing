@@ -54,7 +54,7 @@ function row(entry: JournalEntry, date: Intl.DateTimeFormat) {
       date.format(doc.issuedAt * 1000), date.format(doc.taxPoint * 1000), cell(original?.number ?? null),
       original ? date.format(original.issuedAt * 1000) : "", cell(original?.reason ?? null), cell(doc.seller.vatId),
       cell(customer.name), cell(customer.country), cell(customer.address), cell(customer.registration),
-      cell(customer.vatId), cell(doc.taxReason), String(rate).replace(".", ","), cell(doc.currency.toUpperCase()),
+      cell(customer.vatId), cell(doc.taxReason), doc.taxReason === "untaxed" ? "" : String(rate).replace(".", ","), cell(doc.currency.toUpperCase()),
       amount(totals.net), amount(totals.vat), amount(totals.gross), entry.status,
       euro?.rate.date ?? "", euro?.rate.unitsPerEuro.replace(".", ",") ?? "",
       amount(eur.net), amount(eur.vat), amount(eur.net + eur.vat),

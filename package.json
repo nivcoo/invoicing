@@ -1,6 +1,6 @@
 {
   "name": "@nivcoo/invoicing",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "Issue multilingual PDF invoices and credit notes from JavaScript or the JSON CLI with SQLite, D1, MySQL or MariaDB.",
   "repository": {
     "type": "git",

@@ -40,6 +40,57 @@ function release(summer = false) {
 const published = "Thu, 17 Dec 2026 15:55:05 +0100";
 const dayPublishedAt = instant(published);
 
+test("the public release time takes precedence over the MID reference time", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-18T17:00:00Z") });
+  const sql = new DatabaseSync(":memory:");
+  t.after(() => sql.close());
+  sql.exec(await invoiceSchema(3000000001));
+  const db = sqliteDatabase(sql);
+  const readRelease = async () => release().replace("</escb:header>",
+    "<escb:releaseDateTime>2026-12-17T15:56:05</escb:releaseDateTime></escb:header>");
+  await historicalRates(db, [dayPublishedAt], { dryRun: false, readRelease });
+  const after = await loadEuroRate("usd", dayPublishedAt + 60, db, true);
+  assert.deepEqual(after, { ...usd, dayPublishedAt: dayPublishedAt + 60 });
+});
+
+test("daily observations only replace missing past publications when enabled and validated", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-17T17:00:00Z") });
+  const sql = new DatabaseSync(":memory:");
+  t.after(() => sql.close());
+  sql.exec(await invoiceSchema(3000000001));
+  const db = sqliteDatabase(sql);
+  const at = instant("2025-09-19T13:51:00Z");
+  const early = instant("2025-09-19T06:00:00Z");
+  const date = "2025-09-19";
+  const quote = { ...usd, date, unitsPerEuro: "1.1736" };
+  let valid = false;
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url.includes("mid.ecb.europa.eu")) return bulletin();
+    const currency = url.endsWith("usd.xml") ? "USD" : "GBP";
+    const xml = series(currency, { ...quote, date: "2025-09-18", unitsPerEuro: "1.1818" }, quote);
+    return new Response(valid ? xml : xml.replaceAll('OBS_STATUS="A"', 'OBS_STATUS="E"'));
+  });
+  const options = { dryRun: false, dailyRateFallback: true };
+  assert.deepEqual(await historicalRates(db, [at], { dryRun: false }), { missing: [date] });
+  assert.equal(fetch.mock.callCount(), 0);
+  await assert.rejects(historicalRates(db, [at, early], options), /Invalid ECB observation/);
+  valid = true;
+  assert.deepEqual(await historicalRates(db, [at, at, early, dayPublishedAt], options),
+    { missing: ["2026-12-17"], daily: [date] });
+  const rate = await loadEuroRate("usd", at, db, true);
+  assert.deepEqual(rate, { ...quote, daily: true });
+  assert.equal((await loadEuroRate("usd", early, db, true)).date, "2025-09-18");
+  assert.equal(sql.prepare("SELECT * FROM fiscal_ecb_publications").get(), undefined);
+  await assert.rejects(loadEuroRate("usd", at, db), /Missing ECB/);
+  await assert.rejects(loadEuroRate("usd", dayPublishedAt, db, true), /Missing ECB/);
+  validateEuroRate(rate, "usd", at);
+  validateEuroRate(rate, "usd", at + 86400, true);
+  assert.throws(() => validateEuroRate(rate, "usd", early), /ECB/);
+  assert.throws(() => validateEuroRate({ ...rate, dayPublishedAt: at }, "usd", at), /ECB/);
+  assert.throws(() => validateEuroRate({ ...rate, date: "2025-09-20" }, "usd", at + 86400), /ECB/);
+  assert.throws(() => validateEuroRate(rate, "usd", at - 86400, true), /ECB/);
+});
+
 test("historical rates reuse stored releases and local archives without contacting the ECB", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-17T17:00:00Z") });
   t.mock.method(globalThis, "fetch", async () => assert.fail("Unexpected network request"));
@@ -65,7 +116,7 @@ test("historical rates reuse stored releases and local archives without contacti
   assert.equal(count(), 2);
   assert.deepEqual(await historicalRates(db, taxPoints, { dryRun: false }), { missing: [] });
   assert.deepEqual(await loadEuroRate("usd", dayPublishedAt, db), { ...usd, dayPublishedAt });
-  assert.equal((await loadEuroRate("gbp", instant("2026-03-30T16:00:00Z"), db)).dayPublishedAt,
+  assert.equal((await loadEuroRate("gbp", instant("2026-03-30T16:00:00Z"), db, true)).dayPublishedAt,
     instant("2026-03-30T13:55:09Z"));
   assert.equal(sql.prepare("SELECT count(*) AS n FROM fiscal_documents").get()!.n, 0);
 });

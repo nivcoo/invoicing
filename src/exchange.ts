@@ -3,6 +3,7 @@ import type { InvoiceDatabase } from "./database.js";
 export interface EuroRate {
   /** Publication on the tax point's local date, which can be later than the sale. */
   dayPublishedAt?: number;
+  daily?: true;
   date: string;
   currency: "usd" | "gbp";
   unitsPerEuro: string;
@@ -154,12 +155,14 @@ function parsePublication(date: string, xml: string, release?: Release): Publica
       !header?.includes("<escb:releaseType>EuroForeignExchangeReferenceRates</escb:releaseType>") ||
       !body || !/\brefcur="EUR"/.test(body[1]) || !/\brefamt="1"/.test(body[1]) ||
       !daily || daily[1].replace(/^0/, "") !== releaseDay.format(Date.parse(date))) throw invalid;
-  for (const tag of ["escb:header", "escb:releaseType", "escb:publicationDateTime", "escb:body", "fx:eurofxref", "fx:dailyrates"]) {
+  for (const tag of ["escb:header", "escb:releaseType", "escb:publicationDateTime", "escb:releaseDateTime", "escb:body", "fx:eurofxref", "fx:dailyrates"]) {
     if (xml.indexOf("<" + tag) !== xml.lastIndexOf("<" + tag)) throw invalid;
   }
   const time = /<escb:publicationDateTime>([^<]+)<\/escb:publicationDateTime>/.exec(header)?.[1];
-  const published = publicationTime(date, time);
-  if (release && published !== release.published) throw invalid;
+  const reference = publicationTime(date, time);
+  const released = /<escb:releaseDateTime>([^<]+)<\/escb:releaseDateTime>/.exec(header)?.[1];
+  const published = header.includes("<escb:releaseDateTime") ? publicationTime(date, released) : reference;
+  if (release && reference !== release.published && published !== release.published) throw invalid;
 
   function quote(currency: EuroRate["currency"]) {
     const pattern = new RegExp('<fx:currency code="' + currency.toUpperCase() + '" [^<>]*?rate="([^"]+)"', "g");
@@ -207,26 +210,38 @@ async function available<T>(result: Promise<T>) {
 export async function historicalRates(db: InvoiceDatabase, taxPoints: readonly number[], options: {
   dryRun: boolean;
   readRelease?: (day: string) => Promise<string | null>;
+  dailyRateFallback?: boolean;
 }) {
-  if (!Array.isArray(taxPoints) || typeof options.dryRun !== "boolean") throw new Error("Invalid ECB rate request");
+  if (!Array.isArray(taxPoints) || typeof options.dryRun !== "boolean" ||
+      (options.dailyRateFallback !== undefined && typeof options.dailyRateFallback !== "boolean"))
+    throw new Error("Invalid ECB rate request");
+  const quotes = new Set<string>();
+  const times = new Map<string, number>();
   const pending = new Set<string>();
   for (const taxPoint of taxPoints) {
-    const { date, open, hour } = businessDay(taxPoint);
+    const { date, open, hour, previous } = businessDay(taxPoint);
     if (open && hour >= requireReleaseFrom) pending.add(date);
+    else quotes.add(previous);
+    times.set(date, Math.min(taxPoint, times.get(date) ?? taxPoint));
+  }
+  function resolved(date: string, published: number) {
+    const earliest = times.get(date)!;
+    if (earliest < published) quotes.add(businessDay(earliest).previous);
+    pending.delete(date);
   }
   const days = [...pending];
   for (let i = 0; i < days.length; i += 100) {
     const batch = days.slice(i, i + 100);
     const { results } = await db.prepare(
-      "SELECT day FROM fiscal_ecb_publications WHERE day IN (" + batch.map(() => "?").join(",") + ")",
-    ).bind(...batch).all<{ day: string }>();
-    for (const row of results) pending.delete(row.day);
+      "SELECT day,published_at FROM fiscal_ecb_publications WHERE day IN (" + batch.map(() => "?").join(",") + ")",
+    ).bind(...batch).all<{ day: string; published_at: number }>();
+    for (const row of results) resolved(row.day, row.published_at);
   }
 
   async function accept(date: string, xml: string, release?: Release) {
     const row = parsePublication(date, xml, release);
     if (!options.dryRun) await savePublication(db, date, row);
-    pending.delete(date);
+    resolved(date, row.published_at);
   }
 
   if (options.readRelease) {
@@ -257,7 +272,19 @@ export async function historicalRates(db: InvoiceDatabase, taxPoints: readonly n
       }
     }
   }
-  return { missing: [...pending].sort() };
+  if (!options.dailyRateFallback) return { missing: [...pending].sort() };
+  const daily = [...pending].filter(date => date < end).sort();
+  for (const date of daily) {
+    quotes.add(date);
+    pending.delete(date);
+  }
+  if (quotes.size) {
+    await Promise.all((["usd", "gbp"] as const).map(async currency => {
+      const xml = await readSeries(currency);
+      for (const date of quotes) parseObservation(xml, currency, date);
+    }));
+  }
+  return { missing: [...pending].sort(), daily };
 }
 
 export async function collectEuroPublication(db: InvoiceDatabase, now: number) {
@@ -287,7 +314,11 @@ function checkRate({ date, currency, unitsPerEuro }: EuroRate) {
 export function validateEuroRate(rate: EuroRate, currency: string, taxPoint: number, credit = false) {
   checkRate(rate);
   const date = businessDay(taxPoint).date;
-  const valid = (credit && rate.date < date) || rate.date === referenceDay(taxPoint, rate.dayPublishedAt);
+  const valid = rate.daily === undefined
+    ? (credit && rate.date < date) || rate.date === referenceDay(taxPoint, rate.dayPublishedAt)
+    : rate.daily === true && rate.dayPublishedAt === undefined && rate.date < businessDay(Math.floor(Date.now() / 1000)).date &&
+      targetDay(Date.parse(rate.date), -1) === rate.date &&
+      (credit ? rate.date <= date : rate.date === date && businessDay(taxPoint).hour >= requireReleaseFrom);
   if (rate.currency !== currency || !valid)
     throw new Error("Mismatched ECB exchange rate");
 }
@@ -302,9 +333,17 @@ async function fetchEuroRate(currency: string, date: string, db?: InvoiceDatabas
     checkRate(rate);
     return rate;
   }
-  // Earlier observations (e.g. the first invoice after installation) are available in SDMX.
+  const rate = parseObservation(await readSeries(currency), currency, date);
+  cachedRates.set(currency, rate);
+  return rate;
+}
+
+function readSeries(currency: EuroRate["currency"]) {
   const url = "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/";
-  const xml = await readEcb(url + currency + ".xml");
+  return readEcb(url + currency + ".xml");
+}
+
+function parseObservation(xml: string, currency: EuroRate["currency"], date: string) {
   const series = '<Series FREQ="D" CURRENCY="' + currency.toUpperCase() + '" CURRENCY_DENOM="EUR" EXR_TYPE="SP00" EXR_SUFFIX="A"';
   const start = xml.indexOf(series);
   const end = xml.indexOf("</Series>", start);
@@ -316,14 +355,15 @@ async function fetchEuroRate(currency: string, date: string, db?: InvoiceDatabas
   if (!value) throw new Error("Invalid ECB observation");
   const rate: EuroRate = Object.freeze({ currency, date, unitsPerEuro: value[1] });
   checkRate(rate);
-  cachedRates.set(currency, rate);
   return rate;
 }
 
-export async function loadEuroRate(currency: string, taxPoint: number, db?: InvoiceDatabase): Promise<EuroRate> {
+export async function loadEuroRate(currency: string, taxPoint: number, db?: InvoiceDatabase, dailyRateFallback = false): Promise<EuroRate> {
   if (currency !== "usd" && currency !== "gbp") throw new Error("Unsupported ECB currency");
   const today = businessDay(taxPoint);
   if (!today.open || today.hour < requireReleaseFrom) return fetchEuroRate(currency, today.previous, db);
+  if (dailyRateFallback && today.date < businessDay(Math.floor(Date.now() / 1000)).date && !await savedPublication(db, today.date))
+    return { ...await fetchEuroRate(currency, today.date, db), daily: true };
   const release = await publication(db, today.date);
   const dayPublishedAt = release.published_at;
   const date = referenceDay(taxPoint, dayPublishedAt);

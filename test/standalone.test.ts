@@ -181,6 +181,36 @@ test("SQLite keeps document contents immutable and allows only forward settlemen
   assert.throws(() => sqlite.exec("DELETE FROM fiscal_documents"), /immutable/);
 });
 
+test("a daily ECB fallback stays fixed on replay and on same-day and later credits", async t => {
+  const { config, account, amounts, sqlite } = await ledger(t, 4000000001);
+  const taxPoint = Date.parse("2025-09-19T16:30:00Z") / 1000;
+  const sale = { ...amounts, currency: "usd", taxPoint };
+  const rate = { date: "2025-09-19", currency: "usd", unitsPerEuro: "1.1736", daily: true };
+  const download = t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.equal(url, "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/usd.xml");
+    return new Response(`<Series FREQ="D" CURRENCY="USD" CURRENCY_DENOM="EUR" EXR_TYPE="SP00" EXR_SUFFIX="A" TIME_FORMAT="P1D">
+      <Obs TIME_PERIOD="2025-09-18" OBS_VALUE="1.1818" OBS_STATUS="A" OBS_CONF="F" />
+      <Obs TIME_PERIOD="2025-09-19" OBS_VALUE="1.1736" OBS_STATUS="A" OBS_CONF="F" />
+    </Series>`);
+  });
+  const issue = () => issueInvoice(config, account, "payment", "sale", sale, { issuedAt: taxPoint, dailyRateFallback: true });
+  const invoice = await issue();
+  assert.deepEqual(invoice.euro, { rate, net: 852, vat: 170 });
+  assert.deepEqual(await issue(), invoice);
+  const refund = (source: string, amount: number, at: number) => issueCredit(config, account, source, "sale", invoice,
+    { source, amount, taxPoint: at, reason: "Refund" });
+  const partial = await refund("partial", 400, taxPoint + 60);
+  const balance = await refund("balance", 800, taxPoint + 3 * 86400);
+  assert.deepEqual(partial.euro?.rate, rate);
+  assert.deepEqual(balance.euro?.rate, rate);
+  for (const field of ["net", "vat"] as const)
+    assert.equal(invoice.euro![field] + partial.euro![field] + balance.euro![field], 0);
+  const csv = await new Response(await salesJournalCsv(config, "2025-09")).text();
+  assert.match(csv, /"USD";10,00;2,00;12,00;open;2025-09-19;1,1736;8,52;1,70;10,22;/);
+  assert.equal(sqlite.prepare("SELECT count(*) AS total FROM fiscal_ecb_publications").get()?.total, 0);
+  assert.equal(download.mock.callCount(), 1);
+});
+
 test("foreign sales freeze one ECB rate and reverse the exact EUR totals across partial credits", async (t) => {
   const { config, account, amounts, taxPoint, issue } = await ledger(t, 3000000001);
   amounts.currency = "usd";

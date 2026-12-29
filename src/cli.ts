@@ -200,6 +200,7 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
     await verifyBoundSeries(config, true);
     return historicalRates(db, input.taxPoints.map(value => integer(value, "taxPoint")), {
       dryRun: input.dryRun,
+      dailyRateFallback: input.dailyRateFallback as boolean | undefined,
       readRelease: directory ? day => readReleaseFile(directory, day) : undefined,
     });
   }
@@ -253,7 +254,7 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
     fields<Input>(input, [
       "config", "accountId", "invoiceRef", "eventRef", "taxPoint", "issuedAt", "status", "brand", "language", "presentation",
       "currency", "customer", "taxReason", "taxBasis", "mentions", "euConsumerVat", "france", "lines", "totals",
-      "allowMissing",
+      "allowMissing", "dailyRateFallback",
     ]);
     const { allowMissing } = input;
     if (allowMissing !== undefined && !Array.isArray(allowMissing)) throw new RequestError("Invalid invoice options");
@@ -270,7 +271,9 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
       "customerType", "customerSiren", "serviceAt", "customerBillingAddress", "sellerBillingAddress",
       "purchaseOrder", "dueAt", "earlyPaymentDiscount", "latePaymentRate",
     ]);
-    const document = await issueInvoice(issuance, account, event, invoice, amounts, { issuedAt, allowMissing });
+    const document = await issueInvoice(issuance, account, event, invoice, amounts, {
+      issuedAt, allowMissing, dailyRateFallback: input.dailyRateFallback as boolean | undefined,
+    });
     if (input.status === "paid") await settleInvoice(config, accountId, invoice, input.status);
     return document;
   }

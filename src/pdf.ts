@@ -4,6 +4,7 @@ import { documentFormat, translationLanguage } from "./format.js";
 import { logoSize } from "./brand.js";
 import { frenchMentions } from "./france.js";
 import { documentLabels } from "./labels.js";
+import { levEquivalent, levPerEuro } from "./lev.js";
 import { discountLabel, itemLabel } from "./locales/categories.js";
 import { documentTaxes } from "./tax.js";
 import { invoiceTotals } from "./pricing.js";
@@ -71,7 +72,7 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
     return rgb(channel(1), channel(3), channel(5));
   }
   const frenchIssuer = doc.seller.country === "FR";
-  const { groups, basis, serviceRule } = documentTaxes(doc);
+  const { groups, basis, serviceRule } = documentTaxes(doc, options.allowMissing);
   const mentions = frenchIssuer || doc.france ? frenchMentions(doc) : [];
   const isService = operationKind(doc.lines) === "services";
   const mainLocale = frenchIssuer ? "fr" : "bg";
@@ -101,6 +102,7 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
   const title = primary[kind].toUpperCase();
   const subtitle = secondary ? secondary[kind] + "    /    " + number : number;
   const chargeVat = doc.taxReason === "standard" || doc.taxReason === "zero_rate";
+  const showVat = chargeVat || doc.taxReason === "untaxed";
 
   function date(seconds: number) {
     if (!Number.isSafeInteger(seconds) || seconds < 1) throw new Error("Invalid fiscal date");
@@ -258,7 +260,10 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
   const breakdownHeight = groups.length > 1 ? groups.length * 18 + 34 : 0;
   const beforeTotals = compact ? 12 : 23;
   const afterTotals = compact ? 12 : 23;
-  const summaryHeight = breakdownHeight + beforeTotals + 95 + (doc.euro ? 48 : 0) + afterTotals;
+  const lev = levEquivalent(doc);
+  const equivalentHeight = 48;
+  const summaryHeight = breakdownHeight + beforeTotals + 95 + afterTotals +
+    (doc.euro ? equivalentHeight : 0) + (lev ? equivalentHeight : 0);
   const paragraphs = mentions.map((mention) => wrap(mention, right - margin, 9));
   const pad = compact ? 7 : 11;
   const leading = compact ? 13 : 14;
@@ -281,7 +286,7 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
     const amounts = [
       String(line.quantity), amount(line.net + (line.discountNet ?? 0), line.quantity), amount(line.net),
       chargeVat ? String(line.rate).replace(".", decimal) + percent : "—",
-      chargeVat ? amount(line.vat) : "—", amount(line.gross),
+      showVat ? amount(line.vat) : "—", amount(line.gross),
     ];
     const metadataHeight = period ? 17 : 0;
     const fullHeight = 2 * pad + leading * lines.length + metadataHeight;
@@ -342,8 +347,8 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
     explanation.forEach((line, i) => text(line, margin, y + 4 + i * 15, 9, i ? regular : bold, ink, totalsX - margin - 20));
   }
   const currency = doc.currency.toUpperCase();
-  const suffix = doc.euro ? " " + currency : "";
-  const vatAmount = (cents: number, unit: string) => chargeVat ? amount(cents) + unit : "—";
+  const suffix = doc.euro || lev ? " " + currency : "";
+  const vatAmount = (cents: number, unit: string) => showVat ? amount(cents) + unit : "—";
   text(both("taxBase"), totalsX, y + 4, 10, regular, ink, labelSpace - 90);
   aligned(amount(doc.net) + suffix, right - 7, y + 4, 10, regular, 90);
   text(both("vat"), totalsX, y + 28, 10, regular, ink, labelSpace - 90);
@@ -355,16 +360,20 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
   text(both("grandTotal"), totalsX, y + 68, 11, bold, ink, labelSpace - amountWidth);
   aligned(total, right - 7, y + 65, 14, bold, 148);
   y += 95;
-  if (doc.euro) {
-    const { rate, net, vat } = doc.euro;
-    text("ECB · " + rate.date + " · 1 EUR = " + rate.unitsPerEuro.replace(".", decimal) + " " +
-      rate.currency.toUpperCase(), margin, y + 12, 9, regular, grey, totalsX - margin - 20);
+  function equivalent(values: { net: number; vat: number }, unit: string, rateLabel: string) {
+    text(rateLabel, margin, y + 12, 9, regular, grey, totalsX - margin - 20);
     text(both("taxBase"), totalsX, y + 12, 9, regular, grey, labelSpace - 90);
-    aligned(amount(net) + " EUR", right - 7, y + 12, 9, regular, 90);
+    aligned(amount(values.net) + unit, right - 7, y + 12, 9, regular, 90);
     text(both("vat"), totalsX, y + 30, 9, regular, grey, labelSpace - 90);
-    aligned(vatAmount(vat, " EUR"), right - 7, y + 30, 9, regular, 90);
-    y += 48;
+    aligned(vatAmount(values.vat, unit), right - 7, y + 30, 9, regular, 90);
+    y += equivalentHeight;
   }
+  if (doc.euro) {
+    const { rate } = doc.euro;
+    equivalent(doc.euro, " EUR", "ECB · " + rate.date + " · 1 EUR = " +
+      rate.unitsPerEuro.replace(".", decimal) + " " + rate.currency.toUpperCase());
+  }
+  if (lev) equivalent(lev, " BGN", "1 EUR = " + levPerEuro.replace(".", decimal) + " BGN");
   y += afterTotals;
   const paragraphGap = compact ? 2 : 4;
   const lineHeight = compact ? 12 : 13;

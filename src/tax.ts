@@ -1,4 +1,4 @@
-import { operationKind, type FiscalDocument } from "./model.js";
+import { operationKind, type FiscalDocument, type OptionalInvoiceField } from "./model.js";
 
 const eu = new Set("AT BE BG CY CZ DE DK EE ES FI FR GR HR HU IE IT LT LU LV MT NL PL PT RO SE SI SK".split(" "));
 
@@ -11,7 +11,7 @@ function isBasis(value: unknown): value is string {
 }
 
 // The issuer supplies tax eligibility and legal grounds. Never infer a reduced rate from an item name.
-export function documentTaxes(doc: FiscalDocument) {
+export function documentTaxes(doc: FiscalDocument, allowMissing: readonly OptionalInvoiceField[] = []) {
   const { taxReason, taxBasis, seller } = doc;
   const french = seller.country === "FR";
   const standard = taxReason === "standard";
@@ -26,12 +26,14 @@ export function documentTaxes(doc: FiscalDocument) {
     throw new Error("Invalid EU consumer VAT jurisdiction");
   const serviceRule = !french && operationKind(doc.lines) === "services" &&
     (taxReason === "reverse_charge" || taxReason === "outside_eu");
-  if (!["standard", "reverse_charge", "outside_eu", "zero_rate", "exempt", "franchise"].includes(taxReason) ||
+  const untaxed = taxReason === "untaxed" && seller.country === "BG" && allowMissing.includes("taxBasis") &&
+    taxBasis === undefined && !doc.lines.some(line => line.taxBasis !== undefined);
+  if ((!untaxed && !["standard", "reverse_charge", "outside_eu", "zero_rate", "exempt", "franchise"].includes(taxReason)) ||
       (!seller.vatId && !franchise && taxReason !== "exempt") ||
       (franchise && (!french || doc.customer.country !== "FR")) ||
       (taxReason === "reverse_charge" && !doc.customer.vatId) ||
       (taxBasis !== undefined && !isBasis(taxBasis)) ||
-      (!standard && !franchise && !serviceRule && !isBasis(taxBasis)))
+      (!standard && !franchise && !serviceRule && !untaxed && !isBasis(taxBasis)))
     throw new Error("Missing or invalid fiscal VAT treatment");
   const groups = new Map<number, { rate: number; net: number; vat: number }>();
   for (const line of doc.lines) {

@@ -13,7 +13,7 @@ L’application peut émettre les documents directement depuis ses commandes, qu
 Installer le paquet dans une application Laravel 12 ou 13 avec son pilote PDO. Prévoir Node.js sur le serveur web et les workers de file d’attente (versions testées 24.14 et 26.13). Composer fournit le moteur compilé, les polices et le pilote JavaScript MySQL. Aucune installation npm ni compilation dans l’application. Si Node est absent du `PATH` du service, définir `INVOICING_NODE` avec le chemin de l’exécutable.
 
 ```sh
-composer require nivcoo/laravel-invoicing:^3.0
+composer require nivcoo/laravel-invoicing:^3.1
 ```
 
 Le fournisseur de services charge la configuration et les migrations automatiquement. Pour les personnaliser dans l’application, publier l’un ou les deux fichiers avant la première migration. Conserver le nom de la migration publiée pour éviter une seconde exécution.
@@ -107,6 +107,10 @@ $missing = $rates->prepare(storage_path('app/private/ecb'), dryRun: false);
 Le contrôle utilise `currency` et `taxPoint` en secondes Unix. Seuls les jours ouvrés TARGET à partir de 15 h à Sofia nécessitent l’heure exacte du bulletin USD et GBP. Les ventes en euros sont ignorées. Le moteur consulte le registre, puis un dossier local facultatif de bulletins MID de la BCE nommés `YYYY-MM-DD.xml`, puis le flux RSS et le service de recherche MID pour les dates récentes. Le [dépôt de la BCE](https://www.ecb.europa.eu/press/shared/pdf/MID-Catalogue-and-Integration-Guide.en.pdf#page=34) conserve les bulletins environ 30 jours. Fournir uniquement des bulletins officiels dont la provenance a été vérifiée. Le contrôle du contenu ne vérifie pas la signature du fichier. Omettre le dossier si les publications sont déjà disponibles.
 
 `prepare()` renvoie les dates manquantes dans l’ordre chronologique. Les résoudre avant l’émission. `dryRun: true` effectue les contrôles sans écriture. Sinon, le registre conserve les publications valides dans `fiscal_ecb_publications`, indépendamment du cache Laravel. Cette étape ne réserve aucun numéro. En JavaScript, utiliser `historicalRates(db, taxPoints, { dryRun, readRelease })`. La fonction facultative `readRelease(day)` renvoie une promesse contenant le XML ou `null` pour une date absente.
+
+Si la méthode de conversion retenue autorise le [cours journalier BCE](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html), appeler `$rates->prepare(dailyRateFallback: true)`. Cette option vérifie également les observations USD et GBP nécessaires des jours ouvrés précédents. `$rates->dailyDates()` liste les jours passés pour lesquels le bulletin manque et une observation quotidienne valide existe. Le CLI et JavaScript renvoient ces dates dans `daily`. Transmettre `dailyRateFallback: true` uniquement aux ventes en devises des dates retenues, à la racine en PHP ou JSON, dans les options de `issueInvoice` en JavaScript. Le moteur privilégie les bulletins enregistrés, garde la règle du jour ouvré précédent avant 15 h à Sofia ou à la fermeture de TARGET, et exige le bulletin pour la journée en cours.
+
+Le cours quotidien peut différer du dernier cours publié à l’instant du paiement. Il n’établit aucune heure de publication. À l’émission, le moteur relit la série officielle et conserve le cours et la date dans `euro.rate` avec `daily: true` uniquement en cas de recours au cours du jour sans horaire. Les avoirs reprennent le cours de la facture. Le serveur doit pouvoir joindre la BCE pendant ces opérations. Les factures bulgares émises avant le 1er janvier 2026 à Sofia affichent aussi la base et la TVA en BGN à la parité fixe de 1,95583 BGN par euro, sans arrondi intermédiaire.
 
 ### Présentation fixe ou variable
 
@@ -263,7 +267,7 @@ export INVOICING_DATABASE_URL="$PWD/test.sqlite"
 | `pdf` | `accountId` et soit `number` de la pièce, soit `invoiceRef` de la vente | `{base64}` |
 | `journal`, `vat` | `month` comme `2026-09` ou `quarter` comme `2026-Q3` respectivement | `{csv}` |
 | `collect-rates` | Aucune | `{ok: true}` |
-| `historical-rates` | `taxPoints` (secondes Unix), `dryRun` (booléen) et `directory` facultatif | `{missing: string[]}` |
+| `historical-rates` | `taxPoints` (secondes Unix), `dryRun` (booléen), `directory` et `dailyRateFallback` facultatifs | `{missing: string[], daily?: string[]}` |
 
 Avec plusieurs marques, renseigner `config.brands` comme dans la [configuration Laravel](#présentation-fixe-ou-variable). Pour `invoice`, passer la clé dans `brand` à la racine du message. L’objet facultatif `presentation` accepte `brand`, `language`, `name`, `footer` et `format`. Omettre ces options pour `credit`, qui retrouve le profil par sa clé.
 
@@ -380,15 +384,17 @@ Le registre utilise par défaut la date de l’émission. Pour renseigner une da
 
 Une date future ou antérieure à la dernière pièce du registre est refusée. Plusieurs pièces peuvent partager la même seconde. Une nouvelle demande pour la même vente conserve le numéro, la date et le PDF initial. Garder les mêmes références, le même `taxPoint` et la même date si elle est fournie.
 
-### Adresse du client
+### Données absentes
 
 Par défaut, le nom, le pays et l’adresse du client sont obligatoires. Pour une facture d’un vendeur bulgare, l’application peut fournir explicitement `customer.address: null` et `allowMissing: ["customer.address"]` après vérification des obligations applicables. En PHP et JSON, placer l’option à la racine de la vente. En JavaScript, utiliser le sixième argument de `issueInvoice` ou le troisième de `renderDocument`.
 
-La liste est vide par défaut. Seul `customer.address` est accepté et un nom inconnu provoque une erreur. Construire la liste côté serveur pour la seule vente concernée. Elle ne modifie aucun autre contrôle et ne figure ni dans le PDF ni dans le registre. Le PDF indique le pays seul sous le nom et la colonne d’adresse du journal reste vide. Un avoir conserve les coordonnées de la facture initiale. Une chaîne vide ou un champ absent est refusé.
+La liste est vide par défaut. Les seules valeurs acceptées sont `customer.address` et `taxBasis`. Construire la liste côté serveur pour la seule vente concernée. Elle ne modifie aucun autre contrôle et ne figure ni dans le PDF ni dans le registre. Le PDF indique le pays seul sous le nom et la colonne d’adresse du journal reste vide. Un avoir conserve les coordonnées de la facture initiale. Une chaîne vide ou un champ absent est refusé.
+
+Lorsque les données établissent uniquement qu’aucune TVA n’a été facturée, un vendeur bulgare peut indiquer `taxReason: "untaxed"` avec `allowMissing: ["taxBasis"]`. Toutes les lignes doivent avoir une taxe et un taux de calcul nuls. Le document indique le montant de TVA nul et laisse le taux indéterminé. Le journal conserve la catégorie et les avoirs en héritent. Les régimes `zero_rate` et `exempt` exigent toujours un fondement. Cette option ne justifie aucune exonération et ne garantit pas la conformité du document. Vérifier les mentions et le traitement fiscal avec la comptabilité avant émission.
 
 ### Passage à la version 3
 
-Le sixième argument JavaScript accepte uniquement les options facultatives `issuedAt` et `allowMissing`. En PHP et JSON, transmettre la date directement dans `issuedAt`. Utiliser `invoiceRef` pour identifier la vente et `eventRef` pour l’événement. Les commandes `invoice` et `credit` refusent les champs inconnus. Le schéma SQL reste identique et les documents déjà numérotés restent intacts.
+Le sixième argument JavaScript accepte uniquement les options facultatives `issuedAt`, `dailyRateFallback` et `allowMissing`. En PHP et JSON, transmettre la date directement dans `issuedAt`. Utiliser `invoiceRef` pour identifier la vente et `eventRef` pour l’événement. Les commandes `invoice` et `credit` refusent les champs inconnus. Le schéma SQL reste identique et les documents déjà numérotés restent intacts.
 
 ### Avoirs partiels ou complets
 

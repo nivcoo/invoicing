@@ -78,11 +78,44 @@ test("the CLI accepts a null Bulgarian customer address only when listed in allo
   assert.ok(current.issuedAt >= taxPoint);
 });
 
+test("an unclassified VAT amount requires explicit consent and never implies an exemption", t => {
+  const call = ledger(t);
+  const sale = {
+    ...invoice, taxReason: "untaxed", lines: [{ ...line, rate: 0 }], totals: { net: 1000, gross: 1000, vat: 0 },
+    customer: { ...invoice.customer, address: null }, allowMissing: ["customer.address", "taxBasis"],
+  };
+  call("invoice", { ...sale, allowMissing: ["customer.address"] }, false);
+  call("invoice", { ...sale, allowMissing: ["taxBasis"] }, false);
+  call("invoice", { ...sale, taxReason: "exempt" }, false);
+  call("invoice", { ...sale, taxReason: "zero_rate" }, false);
+  call("invoice", { ...sale, taxBasis: "Unknown" }, false);
+  call("invoice", { ...sale, lines: invoice.lines, totals: invoice.totals }, false);
+  call("invoice", { ...sale, dailyRateFallback: true }, false);
+  const issued = call("invoice", sale);
+  assert.equal(issued.number, "0000000001");
+  assert.equal(issued.taxReason, "untaxed");
+  assert.equal(issued.vat, 0);
+  assert.equal(issued.net, issued.gross);
+  assert.equal("taxBasis" in issued, false);
+  assert.deepEqual(call("invoice", sale), issued);
+  call("invoice", { ...sale, allowMissing: ["customer.address"] }, false);
+  const adjustment = {
+    config, accountId, invoiceRef, eventRef: "refund-1", source: "refund-1", taxPoint, amount: 1000, reason: "Refund",
+  };
+  call("credit", { ...adjustment, dailyRateFallback: true }, false);
+  const credit = call("credit", adjustment);
+  assert.equal(credit.taxReason, "untaxed");
+  assert.equal(credit.vat, 0);
+  assert.equal(credit.gross, -1000);
+  assert.deepEqual(call("credit", adjustment), credit);
+});
+
 test("the CLI checks historical rate arguments without allocating documents", t => {
   const call = ledger(t);
   const rates = { config, taxPoints: [Date.UTC(2025, 6, 1, 11, 59, 59) / 1000], dryRun: true, directory: null };
   assert.deepEqual(call("historical-rates", rates), { missing: [] });
   call("historical-rates", { ...rates, dryRun: "false" }, false);
+  call("historical-rates", { ...rates, dailyRateFallback: "false" }, false);
   call("historical-rates", { ...rates, taxPoints: [0] }, false);
   call("historical-rates", { ...rates, taxPoints: [1.5] }, false);
   assert.deepEqual(call("history", { config, accountId }).items, []);

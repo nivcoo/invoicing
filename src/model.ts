@@ -46,7 +46,7 @@ export interface FiscalParty {
 
 export type FiscalCustomer = Omit<FiscalParty, "address"> & { address: string | null };
 
-const optionalFields = ["customer.address"] as const;
+const optionalFields = ["customer.address", "taxBasis"] as const;
 export type OptionalInvoiceField = typeof optionalFields[number];
 
 export function checkCustomer(customer: FiscalCustomer, sellerCountry: string, allowMissing: readonly OptionalInvoiceField[] = []) {
@@ -92,7 +92,7 @@ export interface FiscalAmounts {
   taxPoint: number;
   /** Cross-border EU consumer service. Country is the VAT jurisdiction at supply. */
   euConsumerVat?: { scheme: "small_seller" | "oss"; country: string };
-  taxReason: "standard" | "reverse_charge" | "outside_eu" | "franchise" | "exempt" | "zero_rate";
+  taxReason: "standard" | "reverse_charge" | "outside_eu" | "franchise" | "exempt" | "zero_rate" | "untaxed";
   taxBasis?: string;
   mentions?: string[];
   lines: FiscalLine[];
