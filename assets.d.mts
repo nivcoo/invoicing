@@ -1,3 +1,4 @@
+export function scriptFont(code: string): Promise<string | undefined>;
 export function pdfAssets(logo: string | Uint8Array, languages?: readonly string[]): Promise<{
   fonts: string[]; scripts: Record<string, string>; wordmark: string;
 }>;

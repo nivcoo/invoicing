@@ -57,6 +57,7 @@ export async function renderPaymentReceipt(receipt: PaymentReceipt, brand: Fisca
       title: label.title.toUpperCase(), subtitle: longNumber ? "" : number, number: longNumber ? label.title : number,
       sample: receipt.test ? "TEST" : undefined, subject: label.title + " " + number, author: seller.name,
       locale: french ? "fr-FR" : "en-GB", timestamp: paidAt,
+      content: [seller.name, seller.address, seller.registration, description, paymentReference, provider, brand.footer],
     });
   const city = seller.country === "BG" ? "Sofia" : "Paris";
   const [day, time] = (city === "Sofia" ? sofia : paris).format(paidAt * 1000).split(", ");

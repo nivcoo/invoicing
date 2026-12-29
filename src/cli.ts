@@ -152,8 +152,8 @@ async function brandAssets(profile: Input, language: string) {
   if (cached?.language === language && (cached.logo === logo ||
       (Buffer.isBuffer(logo) && Buffer.isBuffer(cached.logo) && logo.equals(cached.logo))))
     return cached.assets;
-  const { pdfAssets } = await import("../assets.mjs");
-  const assets = await pdfAssets(logo, [language]);
+  const { pdfAssets, scriptFont } = await import("../assets.mjs");
+  const assets = { ...await pdfAssets(logo, [language]), loadScript: scriptFont };
   cachedAssets = { logo, language, assets };
   return assets;
 }
@@ -322,7 +322,7 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
     return document;
   }
   fields<Input>(input, [
-    "config", "accountId", "invoiceRef", "eventRef", "taxPoint", "source", "amount", "reason", "vat", "allocations", "brand",
+    "config", "accountId", "invoiceRef", "eventRef", "taxPoint", "source", "amount", "reason", "vat", "allocations", "brand", "transactionOnly",
   ]);
   const source = identifier(input.source, "source");
   if (source === invoice) throw new RequestError("Credit source must differ from invoiceRef");
@@ -333,6 +333,7 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
   return issueCredit({ ...config, archive, brand }, account, event, invoice, original, {
     source, taxPoint, amount: integer(input.amount, "amount"), reason: text(input.reason, "reason"),
     vat: input.vat === undefined ? undefined : integer(input.vat, "vat", 0),
+    transactionOnly: input.transactionOnly as boolean | undefined,
     allocations: input.allocations as CreditAllocation[] | undefined,
   });
 }

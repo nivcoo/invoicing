@@ -41,7 +41,8 @@ function checkDocument(doc: FiscalDocument, allowMissing?: readonly OptionalInvo
   if (typeof doc.seller.address !== "string" || !doc.seller.address.trim()) throw new Error("Invalid fiscal address");
   checkCustomer(doc.customer, doc.seller.country, allowMissing);
   if (doc.original && (!isInvoiceNumber(doc.seller.country, doc.original.number) || doc.number === doc.original.number ||
-      doc.original.issuedAt > doc.issuedAt))
+      doc.original.issuedAt > doc.issuedAt ||
+      (doc.original.transactionOnly !== undefined && typeof doc.original.transactionOnly !== "boolean")))
     throw new Error("Invalid credit note reference");
   for (const line of doc.lines) {
     if (!Number.isSafeInteger(line.quantity) || line.quantity < 1 ||
@@ -112,6 +113,9 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
     await documentLayout(brand, format, {
       title, subtitle, number, sample: doc.test ? both("sample") : undefined, subject: both(kind) + " " + number,
       author: doc.seller.name, locale: primary.locale, timestamp: doc.issuedAt,
+      content: [doc.customer.name, doc.customer.address, doc.customer.registration, doc.seller.name, doc.seller.address,
+        doc.seller.registration, doc.original?.reason, ...doc.lines.flatMap(line => [line.description, line.unit, line.taxBasis]),
+        ...mentions, brand.footer],
     });
   let y = 0;
 
@@ -154,11 +158,11 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
   const transaction = date(doc.invoiceDates?.paidAt ?? doc.taxPoint);
   const requested = doc.invoiceDates?.requestedAt;
   const sameDay = (requested === undefined ? issued : date(requested)) === transaction;
-  if (!doc.original && (sameDay || doc.invoiceDates?.transactionOnly)) {
-    field(doc.invoiceDates ? labels.transactionDate : both("date"), transaction, margin, 456 - margin);
+  if (sameDay || doc.invoiceDates?.transactionOnly || doc.original?.transactionOnly) {
+    field(doc.invoiceDates || doc.original ? labels.transactionDate : both("date"), transaction, margin, 456 - margin);
   } else {
     field(both("issueDate"), issued, margin, 194);
-    field(doc.original ? both("taxPoint") : labels.transactionDate, transaction, 244, 212);
+    field(labels.transactionDate, transaction, 244, 212);
   }
   field(both("currency"), doc.currency.toUpperCase(), 466, right - 466);
   bar(y + (compact ? 38 : 46));
@@ -174,7 +178,7 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
     if (y + h > bottom) throw new Error("Credit reason exceeds page height");
     bar(y, h, paper);
     text(both("original") + "  " + primary.number + " " + doc.original.number + "   ·   " +
-      date(doc.original.issuedAt), margin + 10, y + 10, 10, bold, ink, right - margin - 20);
+      date(doc.original.transactionAt ?? doc.original.issuedAt), margin + 10, y + 10, 10, bold, ink, right - margin - 20);
     reason.forEach((line, i) => text(line, margin + 10, y + 29 + i * 14));
     y += h + (compact ? 10 : 18);
   }

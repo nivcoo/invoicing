@@ -34,12 +34,17 @@ async function wordmarkPng(logo, fonts) {
   }
 }
 
+export async function scriptFont(code) {
+  if (!scriptsAvailable.includes(code)) return;
+  return readFile(new URL(code + ".ttf", fontsDirectory), "base64");
+}
+
 export async function pdfAssets(logo, languages = scriptsAvailable) {
   const fonts = await Promise.all(["Inter-Regular.ttf", "Inter-Bold.ttf"].map(name => readFile(new URL(name, fontsDirectory))));
   const requested = new Set(languages.map((code) => code.toLowerCase().split(/[-_]/)[0]));
   const scripts = Object.fromEntries(await Promise.all(
     scriptsAvailable.filter((code) => requested.has(code)).map(async (code) => [
-      code, await readFile(new URL(code + ".ttf", fontsDirectory), "base64"),
+      code, await scriptFont(code),
     ]),
   ));
   const png = await wordmarkPng(logo, fonts);

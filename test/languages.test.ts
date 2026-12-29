@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fontkit from "@pdf-lib/fontkit";
 import { decodePDFRawStream, PDFDict, PDFDocument, PDFName, PDFPage, PDFRawStream } from "pdf-lib";
-import { pdfAssets } from "../assets.mjs";
+import { pdfAssets, scriptFont } from "../assets.mjs";
 import {
   creditReason, documentFormat, languageFor, renderDocument, serviceDescription, translationLanguages,
   type FiscalDocument,
@@ -53,6 +53,26 @@ test("localized invoices and credits retain the issuer language and render with 
   }
 });
 
+test("French documents load fonts from customer text independently of their labels", async () => {
+  const loaded: string[] = [];
+  const brand = {
+    ...await pdfAssets(logo, []), name: "Démo", footer: "Démo",
+    async loadScript(code: string) {
+      loaded.push(code);
+      return scriptFont(code);
+    },
+  };
+  const doc = sample("BG", "fr", false);
+  doc.customer.name = "Олексій Коваль";
+  doc.customer.address = "София, ул. България 3";
+  await renderDocument(doc, brand);
+  assert.deepEqual(loaded, []);
+  doc.customer.address = "宮城県仙台市서울특별시 深圳市龙华区 القاهرة दिल्ली ঢাকা";
+  const pdf = await PDFDocument.load(await renderDocument(doc, brand));
+  assert.ok(pdf.getTitle()?.includes("Facture"));
+  assert.deepEqual(loaded.sort(), ["ar", "bn", "hi", "ja", "ko", "zh"]);
+});
+
 test("invoices share a single issue and transaction date only on the issuer's local calendar day", async t => {
   const brand = { ...await pdfAssets(logo, []), name: "Démo", footer: "Démo" };
   const draw = t.mock.method(PDFPage.prototype, "drawText");
@@ -85,9 +105,23 @@ test("invoices share a single issue and transaction date only on the issuer's lo
     assert.ok(split.includes("2026-12-02"));
     assert.ok(!split.includes(title));
 
-    const credit = await render(sample("BG", language, true));
-    assert.equal(credit.filter(value => value === "01.12.2026").length, 2);
-    assert.ok(credit.includes("Данъчно събитие / " + (language === "fr" ? "Fait générateur" : "Tax point")));
+    const note = sample("BG", language, true);
+    note.lines[0].start = note.lines[0].end = null;
+    const credit = await render(note);
+    assert.equal(credit.filter(value => value === "01.12.2026").length, 1);
+    assert.ok(credit.includes("Данъчно събитие / " + separate));
+    note.issuedAt = time + 22 * 3600;
+    const delayed = await render(note);
+    assert.ok(delayed.includes("01.12.2026"));
+    assert.ok(delayed.includes("02.12.2026"));
+    assert.ok(delayed.includes("Данъчно събитие / " + separate));
+    note.original!.issuedAt = note.issuedAt;
+    note.original!.transactionAt = time - 86400;
+    note.original!.transactionOnly = true;
+    const imported = await render(note);
+    assert.ok(imported.includes("01.12.2026"));
+    assert.ok(imported.some(value => value.endsWith("30.11.2026")));
+    assert.ok(!imported.some(value => value.includes("02.12.2026")));
   }
 
   const french = sample("FR", "fr", false);

@@ -13,6 +13,7 @@ interface Heading {
   author: string;
   locale: string;
   timestamp: number;
+  content: (string | null | undefined)[];
 }
 
 export async function documentLayout(brand: FiscalBrand, format: DocumentFormat, heading: Heading) {
@@ -39,7 +40,7 @@ export async function documentLayout(brand: FiscalBrand, format: DocumentFormat,
   pdf.setCreator(brand.name);
   pdf.setLanguage(heading.locale);
   pdf.setCreationDate(new Date(heading.timestamp * 1000));
-  const { regular, bold, measure, draw } = await documentText(pdf, brand, format.language);
+  const { regular, bold, measure, draw } = await documentText(pdf, brand, format.language, heading.content);
   const logo = await pdf.embedPng(brand.wordmark);
   let page: PDFPage;
 

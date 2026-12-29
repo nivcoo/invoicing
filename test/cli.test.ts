@@ -127,6 +127,31 @@ test("render-invoice preserves the original, verifies its identity and only acce
   assert.deepEqual(next.invoiceDates, invoiceDates);
 });
 
+test("a French invoice, its copy and an imported credit support multilingual customer details", async t => {
+  const call = ledger(t);
+  const paidAt = taxPoint - 2 * 86400;
+  const invoiceDates = { paidAt, transactionOnly: true };
+  const sale = call("invoice", {
+    ...invoice, taxPoint: paidAt, invoiceDates, status: "paid", taxReason: "outside_eu",
+    customer: { name: "Олексій Коваль", address: "宮城県仙台市青葉区 1", country: "JP" },
+    lines: [{ ...line, rate: 0, unitNet: 300 }], totals: { net: 300, vat: 0, gross: 300 },
+  });
+  const request = { config, accountId, invoiceRef, number: sale.number, invoiceDates };
+  const copy = await PDFDocument.load(call("render-invoice", request).base64);
+  assert.ok(copy.getTitle()?.includes("Facture"));
+  const refund = {
+    config, accountId, invoiceRef, eventRef: "refund-1", source: "refund-1", taxPoint: paidAt + 86400,
+    amount: 300, reason: "Remboursement", transactionOnly: true,
+  };
+  call("credit", { ...refund, transactionOnly: "yes" }, false);
+  const credit = call("credit", refund);
+  assert.equal(credit.original.transactionOnly, true);
+  assert.equal(credit.original.transactionAt, paidAt);
+  assert.equal(credit.original.issuedAt, sale.issuedAt);
+  assert.equal(credit.taxPoint, refund.taxPoint);
+  assert.deepEqual(call("credit", refund), credit);
+});
+
 test("the CLI accepts a null Bulgarian customer address only when listed in allowMissing", t => {
   const call = ledger(t);
   const sale = { ...invoice, customer: { ...invoice.customer, address: null } };

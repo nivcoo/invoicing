@@ -306,7 +306,7 @@ export INVOICING_DATABASE_URL="$PWD/test.sqlite"
 | `check` | Aucune, vérifie la série, le logo et l’accès à l’archive | `{ok: true}` |
 | `schema` | `driver` parmi `sqlite`, `mysql` ou `mariadb`. Génère le schéma sans connexion. | `statements` et `seed` avec `sql` et `bindings` |
 | `invoice` | Voir la vente ci-dessus. `issuedAt` indique la [date d’émission](#date-démission) si elle est connue. `totals` contrôle les montants attendus. Omettre `status` pour une facture ouverte. Pour la France, ajouter `france` avec les [mentions françaises](#mentions-françaises). | Document numéroté |
-| `credit` | `accountId`, `invoiceRef` de la facture, `eventRef`, `source`, `taxPoint`, `amount` TTC positif, `reason` et éventuellement `vat` et `allocations` | Avoir lié à la facture |
+| `credit` | `accountId`, `invoiceRef` de la facture, `eventRef`, `source`, `taxPoint`, `amount` TTC positif, `reason` et éventuellement `vat`, `allocations` et `transactionOnly` | Avoir lié à la facture |
 | `settle` | `accountId`, `invoiceRef`, `status` parmi `paid`, `void` ou `uncollectible` | `{ok: true}` |
 | `history` | `accountId`, éventuellement `cursor` ou `limit` (1 à 100) et `offset` | `items`, `next` et, avec pagination explicite, `total` et `limit` |
 | `pdf` | `accountId` et soit `number` de la pièce, soit `invoiceRef` de la vente | `{base64}` |
@@ -438,7 +438,9 @@ Pour afficher la date de paiement comme date de l’opération, passer `invoiceD
 - Avec `requestedAt`, la comparaison porte sur la demande et le paiement. Une demande traitée le lendemain garde ainsi la présentation choisie le jour de la demande.
 - `transactionOnly: true` affiche uniquement la date de l’opération. Cette option exclut `requestedAt`.
 
-Ces options de présentation ne modifient ni `issuedAt`, ni `taxPoint`, ni le journal. Vérifier les mentions applicables avant de choisir la présentation. Les avoirs gardent leurs propres dates.
+Pour un avoir, la date de l’opération correspond au `taxPoint` du remboursement ou de l’ajustement. La date d’émission apparaît si le jour diffère. Pour un import, `transactionOnly: true` à la racine de l’ajustement affiche uniquement la date de l’opération en en-tête. Le renvoi à la facture d’origine indique alors son numéro et la date de son paiement ou, à défaut, son `taxPoint`.
+
+Ces options de présentation ne modifient ni `issuedAt`, ni `taxPoint`, ni le journal. Vérifier les mentions applicables avant de choisir la présentation.
 
 En Laravel, `$invoicing->renderInvoice($accountId, $invoiceRef, $number, $invoiceDates)` renvoie les octets d’une copie. Le dernier argument est facultatif. Le moteur vérifie l’identité de la facture, le PDF enregistré et le logo, puis réutilise les données et le format enregistrés. Cette opération ne réserve aucun numéro et ne remplace ni le PDF du registre ni l’archive. La méthode `pdf()` continue de renvoyer l’original.
 
@@ -512,7 +514,7 @@ Ajouter dans `mentions` les précisions propres au secteur ou au produit, notamm
 
 La langue de l’émetteur figure en premier. `languageFor(country, préférence)` sélectionne la traduction parmi les 20 langues de `translationLanguages`, par exemple `bg-fr`, `fr-en` ou `fr` seul. `documentFormat` accepte `pageSize` (`A4` ou `Letter`), `dateFormat` (`dmy` ou `iso`) et cinq couleurs `#RRGGBB` pour `accent`, `ink`, `muted`, `rule` et `paper`. Le format est fixé à l’émission et repris sur l’avoir.
 
-`pdfAssets(logo, languages?: string[])` accepte les octets d’un PNG ou un SVG en texte et renvoie `fonts`, `scripts` et `wordmark` pour `FiscalBrand`. Seul le rendu SVG charge WebAssembly. Le logo obtenu est un PNG en base64, avec `logoWidth` de 1 à 180 et `logoHeight` de 1 à 34 points. Les polices Noto incluses sont limitées aux caractères des traductions. Pour les noms et adresses libres, fournir au besoin une police plus complète dans `scripts`.
+`pdfAssets(logo, languages?: string[])` accepte les octets d’un PNG ou un SVG en texte et renvoie `fonts`, `scripts` et `wordmark` pour `FiscalBrand`. Seul le rendu SVG charge WebAssembly. Le logo obtenu est un PNG en base64, avec `logoWidth` de 1 à 180 et `logoHeight` de 1 à 34 points. Le CLI et Laravel sélectionnent les polices selon le texte imprimé, indépendamment de la langue du document. Inter couvre notamment le cyrillique. Les polices complémentaires couvrent le japonais, le chinois, le coréen, l’arabe, le devanagari et le bengali. En JavaScript, si `languages` est filtré, inclure les écritures nécessaires ou fournir `loadScript` à la marque pour charger les polices à la demande. Le PDF incorpore uniquement les glyphes utilisés.
 
 Pour `fiscalHistory(config, accountId, cursor?)`, `fiscalInvoiceNumber(config, accountId, invoiceRef)` et `readDocumentPdf(config, accountId, number)`, déduire le compte de la session autorisée. La recherche par référence tient compte du prestataire. L’historique couvre tous les prestataires du compte. Servir les PDF en privé sans mise en cache.
 

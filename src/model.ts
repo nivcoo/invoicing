@@ -109,6 +109,7 @@ export interface FiscalBrand {
   logoHeight?: number;
   fonts: readonly string[];
   scripts?: Partial<Record<TranslationLanguage, string>>;
+  loadScript?: (code: TranslationLanguage) => Promise<string | undefined>;
   footer: string;
 }
 
@@ -136,6 +137,8 @@ export interface FiscalDocument extends FiscalAmounts {
   original: {
     number: string;
     issuedAt: number;
+    transactionAt?: number;
+    transactionOnly?: boolean;
     reason: string;
     allocations?: CreditAllocation[];
   } | null;

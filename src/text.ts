@@ -8,10 +8,19 @@ import {
 import { translationLanguage } from "./format.js";
 import type { DocumentLanguage, FiscalBrand } from "./model.js";
 
-const script = /(?:[\u0600-\u06ff]|[\u0900-\u09ff]|[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef])/u;
-const runs = new RegExp("(" + script.source + "+(?: +" + script.source + "+)*)", "gu");
+const scripts = {
+  ar: /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff]/u,
+  hi: /[\u0900-\u097f]/u,
+  bn: /[\u0980-\u09ff]/u,
+  ko: /\p{Script=Hangul}/u,
+  ja: /[\u3000-\u30ff\uf900-\ufaff\uff00-\uffef\p{Script=Han}]/u,
+};
+const patterns = Object.values(scripts).map(pattern => pattern.source);
+const script = new RegExp(patterns.join("|"), "u");
+const runs = new RegExp("(" + patterns.map(p => p + "+(?: +" + p + "+)*").join("|") + ")", "gu");
 
-export async function documentText(pdf: PDFDocument, brand: FiscalBrand, language: DocumentLanguage) {
+export async function documentText(pdf: PDFDocument, brand: FiscalBrand, language: DocumentLanguage,
+  content: (string | null | undefined)[]) {
   pdf.registerFontkit(fontkit);
   const [regular, bold] = await Promise.all(brand.fonts.map((data, index) => pdf.embedFont(data, {
     subset: true,
@@ -19,21 +28,47 @@ export async function documentText(pdf: PDFDocument, brand: FiscalBrand, languag
     features: { liga: false, calt: false },
   })));
   const code = translationLanguage(language);
-  const data = code && brand.scripts?.[code];
-  const face = data ? fontkit.create(decodeFromBase64(data)) : null;
-  const fallback = data ? await pdf.embedFont(data, { subset: true, customName: "InvoiceSans-" + code }) : null;
+  async function embed(key: string, data: string) {
+    const bytes = decodeFromBase64(data);
+    const face = fontkit.create(bytes);
+    const font = await pdf.embedFont(bytes, { subset: true, customName: "InvoiceSans-" + key });
+    return { face, font, keys: new Map<PDFPage, PDFName>() };
+  }
+
+  const fonts: Awaited<ReturnType<typeof embed>>[] = [];
+  if (code && brand.scripts?.[code]) fonts.push(await embed(code, brand.scripts[code]));
+  const text = content.join(" ").normalize("NFC");
+  for (const key of ["ar", "hi", "bn", "ko", "ja", "zh"] as const) {
+    const pattern = scripts[key === "zh" ? "ja" : key];
+    if ((key === code && brand.scripts?.[key]) || !pattern.test(text)) continue;
+    const missing = Array.from(text).some(c => pattern.test(c) &&
+      !fonts.some(({ face }) => face.hasGlyphForCodePoint(c.codePointAt(0)!)));
+    if (!missing) continue;
+    const data = brand.scripts?.[key] ?? await brand.loadScript?.(key);
+    if (data) fonts.push(await embed(key, data));
+  }
   const supported = new Set(regular.getCharacterSet());
-  const keys = new Map<PDFPage, PDFName>();
-  const cache = new Map<string, GlyphRun>();
+  const cache = new Map<string, Awaited<ReturnType<typeof embed>> & { run: GlyphRun }>();
 
   function layout(value: string) {
     const cached = cache.get(value);
     if (cached) return cached;
-    if (!face) throw new Error("Missing or unsupported fiscal text");
-    const run = face.layout(value);
-    if (run.glyphs.some((glyph) => !glyph.id)) throw new Error("Missing or unsupported fiscal text");
-    cache.set(value, run);
-    return run;
+    for (const font of fonts) {
+      const run = font.face.layout(value);
+      if (run.glyphs.some(glyph => !glyph.id)) continue;
+      const result = { ...font, run };
+      cache.set(value, result);
+      return result;
+    }
+    throw new Error("Missing or unsupported fiscal text");
+  }
+
+  function parts(value: string) {
+    return value.split(runs).flatMap(part => {
+      if (!scripts.ja.test(part) || fonts.some(({ face }) =>
+        Array.from(part).every(c => face.hasGlyphForCodePoint(c.codePointAt(0)!)))) return [part];
+      return Array.from(part);
+    });
   }
 
   function regularWidth(value: string, size: number, font: PDFFont) {
@@ -45,11 +80,11 @@ export async function documentText(pdf: PDFDocument, brand: FiscalBrand, languag
 
   function measure(value: string, size: number, font: PDFFont) {
     let width = 0;
-    for (const part of value.split(runs)) {
+    for (const part of parts(value)) {
       if (!part) continue;
       if (script.test(part)) {
-        const run = layout(part);
-        width += run.positions.reduce((sum, p) => sum + p.xAdvance, 0) * size / face!.unitsPerEm;
+        const { run, face } = layout(part);
+        width += run.positions.reduce((sum, p) => sum + p.xAdvance, 0) * size / face.unitsPerEm;
       } else {
         width += regularWidth(part, size, font);
       }
@@ -58,7 +93,7 @@ export async function documentText(pdf: PDFDocument, brand: FiscalBrand, languag
   }
 
   function draw(page: PDFPage, value: string, x: number, y: number, size: number, font: PDFFont, color: Color) {
-    for (const part of value.split(runs)) {
+    for (const part of parts(value)) {
       if (!part) continue;
       if (!script.test(part)) {
         const width = regularWidth(part, size, font);
@@ -66,8 +101,7 @@ export async function documentText(pdf: PDFDocument, brand: FiscalBrand, languag
         x += width;
         continue;
       }
-      if (!face || !fallback) throw new Error("Missing or unsupported fiscal text");
-      const run = layout(part);
+      const { run, face, font: fallback, keys } = layout(part);
       const encoded = fallback.encodeText(part).asString();
       if (encoded.length !== run.positions.length * 4) throw new Error("Invalid fiscal text encoding");
       const key = keys.get(page) ?? page.node.newFontDictionary(fallback.name, fallback.ref);

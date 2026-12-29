@@ -1,4 +1,4 @@
-"""Rebuild the bundled label fonts with fonttools 4.69.1. Not part of runtime or the normal build."""
+"""Rebuild the bundled fonts with fonttools 4.69.1. Not part of runtime or the normal build."""
 from io import BytesIO
 from pathlib import Path
 import sys
@@ -14,8 +14,7 @@ sources = {
     "zh": ("sc", "SC"), "ja": ("jp", "JP"), "ko": ("kr", "KR"),
     "ar": ("arabic", "Arabic"), "hi": ("devanagari", "Devanagari"), "bn": ("bengali", "Bengali"),
 }
-labels = "".join(f.read_text(encoding="utf-8") for f in (root.parent / "src/locales").glob("*.ts"))
-labels += " 　。、（）ー「」東京都大阪市日本会社株式会社中国上海北京市有限公司서울특별시대한민국주식회사"
+ideographs = set()
 
 def fetch(suffix, filename, local):
     if len(sys.argv) > 1:
@@ -36,7 +35,12 @@ for code, (suffix, name) in sources.items():
     options.hinting = False
     options.name_IDs += [13, 14]
     reduced = subset.Subsetter(options)
-    reduced.populate(text=labels if asian else "", unicodes=[32] if asian else list(font.getBestCmap()))
+    characters = set(font.getBestCmap())
+    if code in ("zh", "ja"):
+        ideographs.update(c for c in characters if 0x3400 <= c <= 0x9fff or 0xf900 <= c <= 0xfaff or 0x20000 <= c < 0x32400)
+    elif code == "ko":
+        characters.difference_update(ideographs)
+    reduced.populate(unicodes=characters)
     reduced.subset(font)
     instantiateVariableFont(font, {axis.axisTag: axis.defaultValue if axis.axisTag != "wght" else 400
                                   for axis in font["fvar"].axes}, inplace=True)

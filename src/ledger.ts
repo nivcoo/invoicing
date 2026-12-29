@@ -29,6 +29,7 @@ export interface Adjustment {
   amount: number;
   taxPoint: number;
   reason: string;
+  transactionOnly?: boolean;
   vat?: number;
   allocations?: CreditAllocation[];
 }
@@ -206,6 +207,9 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
       test: config.test, seller: credit?.original.seller ?? config.seller,
       original: credit ? {
         number: credit.original.number, issuedAt: credit.original.issuedAt, reason: credit.adjustment.reason,
+        ...(credit.adjustment.transactionOnly ? { transactionOnly: true } : {}),
+        ...(credit.adjustment.transactionOnly || credit.original.invoiceDates?.transactionOnly
+          ? { transactionAt: credit.original.invoiceDates?.paidAt ?? credit.original.taxPoint } : {}),
         ...(credit.adjustment.allocations ? { allocations: credit.adjustment.allocations } : {}),
       } : null,
     };
@@ -266,6 +270,8 @@ export async function issueInvoice(config: Invoicing, account: FiscalAccount, ev
 
 export async function issueCredit(config: Invoicing, account: FiscalAccount, event: string, invoice: string,
   original: IssuedDocument, adjustment: Adjustment) {
+  if (adjustment.transactionOnly !== undefined && typeof adjustment.transactionOnly !== "boolean")
+    throw new Error("Invalid credit date option");
   if (adjustment.allocations !== undefined &&
       (!Array.isArray(adjustment.allocations) || adjustment.allocations.some((entry) => !entry)))
     throw new Error("Invalid fiscal credit allocations");
