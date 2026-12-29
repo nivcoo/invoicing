@@ -3,7 +3,7 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { invoiceSchema } from "../schema.mjs";
 import { sqliteDatabase } from "../src/sqlite.js";
-import { collectEuroPublication, loadEuroRate, loadQuarterRate, toEuroMinor, validateEuroRate, type EuroRate } from "../src/exchange.js";
+import { collectEuroPublication, historicalRates, loadEuroRate, loadQuarterRate, toEuroMinor, validateEuroRate, type EuroRate } from "../src/exchange.js";
 
 const usd: EuroRate = { currency: "usd", date: "2026-12-17", unitsPerEuro: "1.0711" };
 const gbp: EuroRate = { currency: "gbp", date: "2026-12-17", unitsPerEuro: "0.83848" };
@@ -25,18 +25,123 @@ function bulletin(...dates: string[]) {
 }
 
 function release(summer = false) {
-  return `<escb:releaseType>EuroForeignExchangeReferenceRates</escb:releaseType>
+  return `<escb:externalMessage xmlns:escb="http://escb.ecb.int/MarketInformationDissemination">
+    <escb:header><escb:releaseType>EuroForeignExchangeReferenceRates</escb:releaseType>
     <escb:publicationDateTime>${summer ? "2026-03-30T15:55:09" : "2026-12-17T15:55:05"}</escb:publicationDateTime>
-    <fx:eurofxref type="Reference rates" refcur="EUR" refamt="1">
+    </escb:header><escb:body><escb:content>
+    <fx:eurofxref type="Reference rates" refcur="EUR" refamt="1" xmlns:fx="http://escb.ecb.int/eurofxref">
       <fx:dailyrates id="${summer ? "30 March" : "17 December"} 2026">
         <fx:currency code="GBP" desc="Pound" rate="0.83848"/>
         <fx:currency code="USD" desc="Dollar" rate="1.0711"/>
       </fx:dailyrates>
-    </fx:eurofxref>`;
+    </fx:eurofxref></escb:content></escb:body></escb:externalMessage>`;
 }
 
 const published = "Thu, 17 Dec 2026 15:55:05 +0100";
 const dayPublishedAt = instant(published);
+
+test("historical rates reuse stored releases and local archives without contacting the ECB", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-17T17:00:00Z") });
+  t.mock.method(globalThis, "fetch", async () => assert.fail("Unexpected network request"));
+  const sql = new DatabaseSync(":memory:");
+  t.after(() => sql.close());
+  sql.exec(await invoiceSchema(3000000001));
+  const db = sqliteDatabase(sql);
+  const taxPoints = [
+    "2026-12-17T12:59:59Z", "2026-12-17T13:00:00Z", "2026-12-17T15:00:00Z",
+    "2026-03-30T12:00:00Z", "2026-03-28T15:00:00Z", "2026-04-03T15:00:00Z",
+    "2026-04-06T15:00:00Z", "2026-05-01T15:00:00Z", "2026-01-01T15:00:00Z",
+  ].map(instant);
+  const files: string[] = [];
+  const readRelease = async (date: string) => {
+    files.push(date);
+    return release(date === "2026-03-30");
+  };
+  assert.deepEqual(await historicalRates(db, taxPoints, { dryRun: true, readRelease }), { missing: [] });
+  assert.deepEqual(files.sort(), ["2026-03-30", "2026-12-17"]);
+  const count = () => sql.prepare("SELECT count(*) AS n FROM fiscal_ecb_publications").get()!.n;
+  assert.equal(count(), 0);
+  assert.deepEqual(await historicalRates(db, taxPoints, { dryRun: false, readRelease }), { missing: [] });
+  assert.equal(count(), 2);
+  assert.deepEqual(await historicalRates(db, taxPoints, { dryRun: false }), { missing: [] });
+  assert.deepEqual(await loadEuroRate("usd", dayPublishedAt, db), { ...usd, dayPublishedAt });
+  assert.equal((await loadEuroRate("gbp", instant("2026-03-30T16:00:00Z"), db)).dayPublishedAt,
+    instant("2026-03-30T13:55:09Z"));
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM fiscal_documents").get()!.n, 0);
+});
+
+test("one MID index resolves duplicate tax points and reports sorted missing days even offline", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-17T17:00:00Z") });
+  const sql = new DatabaseSync(":memory:");
+  t.after(() => sql.close());
+  sql.exec(await invoiceSchema(3000000001));
+  const db = sqliteDatabase(sql);
+  const replies = [bulletin(published), new Response("<resultsCount>0</resultsCount>"), new Response(release()),
+    new Response(null, { status: 503 }), new Response(null, { status: 503 })];
+  const fetcher = t.mock.method(globalThis, "fetch", async () => replies.shift()!);
+  const taxPoints = [dayPublishedAt, dayPublishedAt - 86400, dayPublishedAt - 86400 * 2, dayPublishedAt];
+  const missing = ["2026-12-15", "2026-12-16"];
+  assert.deepEqual(await historicalRates(db, taxPoints, { dryRun: false, readRelease: async () => null }), { missing });
+  assert.equal(fetcher.mock.callCount(), 3);
+  assert.deepEqual(await historicalRates(db, taxPoints, { dryRun: true }), { missing });
+  assert.equal(fetcher.mock.callCount(), 5);
+});
+
+test("historical rates search the recent MID catalogue once and verify each timestamp against the release", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-04-04T15:00:00Z") });
+  const sql = new DatabaseSync(":memory:");
+  t.after(() => sql.close());
+  sql.exec(await invoiceSchema(3000000001));
+  const db = sqliteDatabase(sql);
+  const id = "a".repeat(32);
+  const url = "https://mid.ecb.europa.eu/rel/" + id + ".xml";
+  let searches = 0;
+  let time = "15:55:01";
+  t.mock.method(globalThis, "fetch", async (path: string, init: RequestInit) => {
+    assert.equal(init.redirect, "manual");
+    assert.ok(init.signal);
+    if (path === "https://mid.ecb.europa.eu/rss/mid.xml") return bulletin();
+    if (path === url) return new Response(release(true));
+    assert.equal(path, "https://mid.ecb.europa.eu/searchReleases");
+    assert.equal(init.method, "POST");
+    assert.equal(new Headers(init.headers).get("SOAPAction"), '"WS_searchReleases_Binder_searchReleases"');
+    assert.match(String(init.body), /<startPublicationDate>18\/02\/2026</);
+    assert.match(String(init.body), /<endPublicationDate>04\/04\/2026</);
+    searches++;
+    return new Response("<results><releaseType>EuroForeignExchangeReferenceRates</releaseType>" +
+      "<publicationDate>30/03/2026 " + time + "</publicationDate><linkToPublication>" + url +
+      "</linkToPublication></results>");
+  });
+  const old = instant("2025-01-02T18:00:00Z");
+  const recent = instant("2026-03-30T16:00:00Z");
+  const points = [old, recent, recent + 1, recent + 86400];
+  await assert.rejects(historicalRates(db, points, { dryRun: false }), /Invalid ECB release/);
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM fiscal_ecb_publications").get()!.n, 0);
+  time = "15:55:09";
+  assert.deepEqual(await historicalRates(db, points, { dryRun: false }), { missing: ["2025-01-02", "2026-03-31"] });
+  assert.deepEqual(await historicalRates(db, [old, recent], { dryRun: true }), { missing: ["2025-01-02"] });
+  assert.equal(searches, 2);
+  assert.equal((await loadEuroRate("usd", recent, db)).dayPublishedAt, instant("2026-03-30T13:55:09Z"));
+});
+
+test("malformed, future and mismatched archive releases fail before storing a quote", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-17T17:00:00Z") });
+  t.mock.method(globalThis, "fetch", async () => assert.fail("Unexpected network request"));
+  const sql = new DatabaseSync(":memory:");
+  t.after(() => sql.close());
+  sql.exec(await invoiceSchema(3000000001));
+  const db = sqliteDatabase(sql);
+  for (const xml of [
+    release(true), release().replace("15:55:05", "19:55:05"), release().replace("17 December", "16 December"),
+    release().replace("GBP", "USD"), release().replace("0.83848", "0"), release().replace("EUR", "USD"),
+    release().replace("eurofxref", "other"), release().replace("escb:header", "escb:other"),
+    "<!DOCTYPE test>" + release(), release().replace("</escb:externalMessage>", ""),
+  ]) {
+    await assert.rejects(historicalRates(db, [dayPublishedAt], { dryRun: false, readRelease: async () => xml }), /ECB/);
+  }
+  await assert.rejects(historicalRates(db, [NaN], { dryRun: true }), /tax point/);
+  assert.equal(sql.prepare("SELECT count(*) AS n FROM fiscal_ecb_publications").get()!.n, 0);
+});
 
 test("the publication second selects the rate, including delayed Stripe deliveries and summer time", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-17T17:00:00Z") });

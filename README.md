@@ -88,6 +88,26 @@ php artisan invoicing:vat 2026-Q3 > tva.csv
 php artisan invoicing:collect-rates
 ```
 
+### Collecte et reprise des cours BCE
+
+Pour activer la collecte avec le planificateur Laravel, définir `INVOICING_SCHEDULE_RATES=true` ou `'schedule_rates' => true` dans la configuration du paquet. Lancer `php artisan schedule:run` chaque minute. Le paquet programme une tentative à chaque heure pleine de 17 h à 22 h à Sofia. Retirer toute planification manuelle de la même commande. La collecte automatique est désactivée par défaut.
+
+Avant la reprise de ventes en devises, inclure toutes les ventes concernées, y compris celles déjà préparées lors d’une exécution interrompue.
+
+```php
+use Nivcoo\Invoicing\HistoricalRates;
+
+$rates = app(HistoricalRates::class);
+foreach ($sales as $sale) {
+    $rates->includeSale($sale);
+}
+$missing = $rates->prepare(storage_path('app/private/ecb'), dryRun: false);
+```
+
+Le contrôle utilise `currency` et `taxPoint` en secondes Unix. Seuls les jours ouvrés TARGET à partir de 15 h à Sofia nécessitent l’heure exacte du bulletin USD et GBP. Les ventes en euros sont ignorées. Le moteur consulte le registre, puis un dossier local facultatif de bulletins MID de la BCE nommés `YYYY-MM-DD.xml`, puis le flux RSS et le service de recherche MID pour les dates récentes. Le [dépôt de la BCE](https://www.ecb.europa.eu/press/shared/pdf/MID-Catalogue-and-Integration-Guide.en.pdf#page=34) conserve les bulletins environ 30 jours. Fournir uniquement des bulletins officiels dont la provenance a été vérifiée. Le contrôle du contenu ne vérifie pas la signature du fichier. Omettre le dossier si les publications sont déjà disponibles.
+
+`prepare()` renvoie les dates manquantes dans l’ordre chronologique. Les résoudre avant l’émission. `dryRun: true` effectue les contrôles sans écriture. Sinon, le registre conserve les publications valides dans `fiscal_ecb_publications`, indépendamment du cache Laravel. Cette étape ne réserve aucun numéro. En JavaScript, utiliser `historicalRates(db, taxPoints, { dryRun, readRelease })`. La fonction facultative `readRelease(day)` renvoie une promesse contenant le XML ou `null` pour une date absente.
+
 ### Présentation fixe ou variable
 
 Pour une marque unique, garder simplement `brand`, `language` et `format` dans `config/invoicing.php`. `Invoicing::invoice($sale)` suffit. Pour une exception, passer une présentation au deuxième argument. Toutes ses propriétés sont facultatives.
@@ -243,6 +263,7 @@ export INVOICING_DATABASE_URL="$PWD/test.sqlite"
 | `pdf` | `accountId` et soit `number` de la pièce, soit `invoiceRef` de la vente | `{base64}` |
 | `journal`, `vat` | `month` comme `2026-09` ou `quarter` comme `2026-Q3` respectivement | `{csv}` |
 | `collect-rates` | Aucune | `{ok: true}` |
+| `historical-rates` | `taxPoints` (secondes Unix), `dryRun` (booléen) et `directory` facultatif | `{missing: string[]}` |
 
 Avec plusieurs marques, renseigner `config.brands` comme dans la [configuration Laravel](#présentation-fixe-ou-variable). Pour `invoice`, passer la clé dans `brand` à la racine du message. L’objet facultatif `presentation` accepte `brand`, `language`, `name`, `footer` et `format`. Omettre ces options pour `credit`, qui retrouve le profil par sa clé.
 

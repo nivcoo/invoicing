@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { constants } from "node:fs";
-import { access, mkdir, readFile, stat } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { access, lstat, mkdir, readFile, stat } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { filesystemArchive } from "./filesystem.js";
@@ -12,7 +12,7 @@ import { verifyBoundSeries } from "./config.js";
 import { supportsCurrency } from "./model.js";
 import {
   collectEuroPublication, documentFormat, euVatQuarterCsv, existingDocument, fiscalHistory, fiscalInvoiceNumber,
-  invoiceSeries, invoiceTotals,
+  historicalRates, invoiceSeries, invoiceTotals,
   issueCredit, issueInvoice, languageFor, priceLine, readDocumentPdf, salesJournalCsv, settleInvoice,
   type CreditAllocation, type DocumentFormat, type FiscalAmounts, type FiscalParty, type FrenchTerms, type HistoricalInvoice, type InvoiceDatabase,
   type FiscalBrand, type InvoiceNumbering, type Invoicing, type PriceLineInput,
@@ -161,6 +161,18 @@ async function presentation(options: Input, country: string, overrides: Presenta
   return { format, brand };
 }
 
+async function readReleaseFile(directory: string, day: string) {
+  const path = join(directory, day + ".xml");
+  try {
+    const file = await lstat(path);
+    if (!file.isFile() || file.size > 1_048_576) throw new RequestError("Invalid ECB release for " + day);
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw new RequestError("Cannot read ECB release for " + day);
+  }
+}
+
 async function execute(command: string, input: Input, db: InvoiceDatabase, base: ReturnType<typeof settings>) {
   const config = { ...base, db };
   if (command === "check") {
@@ -178,6 +190,16 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
       await access(directory, constants.W_OK);
     }
     return { ok: true };
+  }
+  if (command === "historical-rates") {
+    if (!Array.isArray(input.taxPoints) || typeof input.dryRun !== "boolean")
+      throw new RequestError("Expected taxPoints and dryRun");
+    const directory = input.directory == null ? null : text(input.directory, "directory");
+    await verifyBoundSeries(config, true);
+    return historicalRates(db, input.taxPoints.map(value => integer(value, "taxPoint")), {
+      dryRun: input.dryRun,
+      readRelease: directory ? day => readReleaseFile(directory, day) : undefined,
+    });
   }
   if (command === "collect-rates") {
     await collectEuroPublication(db, Math.floor(Date.now() / 1000));
@@ -260,7 +282,7 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
 
 async function main() {
   const command = process.argv[2];
-  const commands = ["schema", "init", "check", "invoice", "credit", "settle", "history", "pdf", "journal", "vat", "collect-rates"];
+  const commands = ["schema", "init", "check", "invoice", "credit", "settle", "history", "pdf", "journal", "vat", "collect-rates", "historical-rates"];
   if (process.argv.length !== 3 || !commands.includes(command))
     throw new RequestError("Expected one of " + commands.join(", "));
   const input = object(await json(process.stdin));
@@ -316,6 +338,8 @@ async function main() {
 const publicErrors = new Set([
   "Fiscal brand mismatch", "Invalid fiscal brand", "Invalid fiscal logo dimensions",
   "Invalid historical invoice", "Historical invoice precedes the last fiscal document",
+  "Invalid ECB publication date", "Invalid or ambiguous ECB publication", "Invalid ECB exchange rate",
+  "Conflicting ECB publications",
   "Fiscal series mismatch", "Fiscal series exhausted", "Fiscal replay mismatch", "Fiscal document identity mismatch",
   "Fiscal credit origin mismatch", "Fiscal credit VAT mismatch", "Concurrent fiscal issuance", "Invalid fiscal credit",
   "Missing fiscal archive", "Conflicting invoice settlement", "Invoice not found", "Fiscal PDF integrity failure",
@@ -325,7 +349,8 @@ try {
   const result = await main();
   process.stdout.write(JSON.stringify(result) + "\n");
 } catch (error) {
-  const message = error instanceof RequestError || (error instanceof Error && publicErrors.has(error.message)) ? error.message :
+  const message = error instanceof RequestError || (error instanceof Error &&
+    (publicErrors.has(error.message) || /^Invalid ECB release for \d{4}-\d{2}-\d{2}$/.test(error.message))) ? error.message :
     error instanceof SyntaxError ? "Invalid JSON" : "Invoicing command failed";
   process.stderr.write(JSON.stringify({ error: message }) + "\n");
   process.exitCode = 1;

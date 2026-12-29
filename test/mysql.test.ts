@@ -5,7 +5,7 @@ import { createConnection, createPool, type Pool, type PoolConnection } from "my
 import type Stripe from "stripe";
 import { pdfAssets } from "../assets.mjs";
 import {
-  euVatQuarterCsv, fiscalHistory, fiscalInvoiceNumber, invoiceTotals, issueCredit, issueInvoice, priceLine,
+  euVatQuarterCsv, fiscalHistory, fiscalInvoiceNumber, historicalRates, invoiceTotals, issueCredit, issueInvoice, priceLine,
   readDocumentPdf, salesJournal, settleInvoice, type FiscalAmounts, type FiscalDocument, type Invoicing,
 } from "../src/index.js";
 import { initializeMysql, mysqlDatabase } from "../src/mysql.js";
@@ -56,6 +56,15 @@ async function exerciseLedger(pool: Pool) {
   const otherSeller = { ...config, seller: { ...config.seller, registration: "111111111" } };
   await assert.rejects(fiscalHistory(otherSeller, account.id), /Fiscal series mismatch/);
   const taxPoint = Date.UTC(2026, 8, 15, 12) / 1000;
+  const readRelease = async () => `<escb:externalMessage xmlns:escb="http://escb.ecb.int/MarketInformationDissemination">
+    <escb:header><escb:releaseType>EuroForeignExchangeReferenceRates</escb:releaseType>
+    <escb:publicationDateTime>2026-09-15T15:55:03</escb:publicationDateTime></escb:header>
+    <escb:body><escb:content><fx:eurofxref xmlns:fx="http://escb.ecb.int/eurofxref" refcur="EUR" refamt="1">
+    <fx:dailyrates id="15 September 2026"><fx:currency code="USD" rate="1.2000"/><fx:currency code="GBP" rate="0.8"/>
+    </fx:dailyrates></fx:eurofxref></escb:content></escb:body></escb:externalMessage>`;
+  const rates = () => historicalRates(config.db, [taxPoint], { dryRun: false, readRelease });
+  assert.deepEqual(await Promise.all([rates(), rates()]), [{ missing: [] }, { missing: [] }]);
+  assert.deepEqual(await historicalRates(config.db, [taxPoint], { dryRun: true }), { missing: [] });
   const lines = [priceLine({ kind: "services", description: "Peak", quantity: 1, unitNet: 1000, rate: 20 })];
   const amounts: FiscalAmounts = {
     customer: { name: "Example Buyer", address: "2 rue Exemple, Lyon", country: "FR", registration: null, vatId: null },

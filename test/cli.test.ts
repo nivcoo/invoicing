@@ -52,6 +52,16 @@ function ledger(t: TestContext, settings: object = config) {
   return run.bind(null, url);
 }
 
+test("the CLI checks historical rate arguments without allocating documents", t => {
+  const call = ledger(t);
+  const rates = { config, taxPoints: [Date.UTC(2025, 6, 1, 11, 59, 59) / 1000], dryRun: true, directory: null };
+  assert.deepEqual(call("historical-rates", rates), { missing: [] });
+  call("historical-rates", { ...rates, dryRun: "false" }, false);
+  call("historical-rates", { ...rates, taxPoints: [0] }, false);
+  call("historical-rates", { ...rates, taxPoints: [1.5] }, false);
+  assert.deepEqual(call("history", { config, accountId }).items, []);
+});
+
 test("the CLI resolves only trusted profiles and preserves the original credit presentation", t => {
   const call = ledger(t);
   const local = { ...config.brand, name: "Local", language: "fr", format: { accent: "#345678" } };

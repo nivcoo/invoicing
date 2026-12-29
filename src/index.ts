@@ -1,7 +1,7 @@
 export { priceLine, invoiceTotals, type PriceLineInput } from "./pricing.js";
 export { invoiceSeries, isInvoiceNumber, type InvoiceNumbering } from "../numbering.mjs";
 export type { InvoiceDatabase } from "./database.js";
-export { collectEuroPublication, type EuroRate } from "./exchange.js";
+export { collectEuroPublication, historicalRates, type EuroRate } from "./exchange.js";
 export { serviceDescription, creditReason } from "./locales/services.js";
 export type { FiscalAccount, FiscalArchive, FiscalLedger, FiscalSeries, Invoicing } from "./config.js";
 export type { CreditAllocation, DocumentFormat, DocumentLanguage, FrenchTerms, HistoricalInvoice } from "./model.js";

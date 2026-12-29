@@ -5,6 +5,7 @@ return [
     'node' => env('INVOICING_NODE', 'node'),
     'timeout' => (int) env('INVOICING_TIMEOUT', 60),
     'mysql_tls' => env('INVOICING_MYSQL_TLS', false),
+    'schedule_rates' => env('INVOICING_SCHEDULE_RATES', false),
 
     'provider' => env('INVOICING_PROVIDER', 'app'),
     'test' => env('INVOICING_TEST', true),

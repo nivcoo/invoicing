@@ -12,7 +12,7 @@ const sofia = new Intl.DateTimeFormat("en", {
   timeZone: "Europe/Sofia", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23",
 });
 const frankfurt = new Intl.DateTimeFormat("en", {
-  timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  timeZone: "Europe/Berlin", timeZoneName: "longOffset", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
 // The ECB determines new rates around 14:10 Frankfurt time. From 14:00, require
 // the day's actual release, even if issuance has to wait for the next retry.
@@ -63,64 +63,201 @@ async function savedPublication(db: InvoiceDatabase | undefined, date: string) {
     .bind(date).first<Publication>();
 }
 
-async function readEcb(url: string) {
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(10_000), redirect: "manual", cache: "no-store",
-  });
-  if (!response.ok) throw new Error("ECB publication unavailable");
-  return response.text();
+class EcbUnavailable extends Error {}
+
+async function readEcb(url: string, deadline?: AbortSignal, body?: string) {
+  try {
+    const response = await fetch(url, {
+      signal: deadline ? AbortSignal.any([deadline, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000),
+      redirect: "manual", cache: "no-store",
+      ...(body ? {
+        method: "POST", body,
+        headers: { "Content-Type": "text/xml; charset=utf-8", SOAPAction: '"WS_searchReleases_Binder_searchReleases"' },
+      } : {}),
+    });
+    if (!response.ok) throw new EcbUnavailable("ECB publication unavailable");
+    return await response.text();
+  } catch (error) {
+    if (error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError"))
+      throw new EcbUnavailable("ECB publication unavailable", { cause: error });
+    throw error;
+  }
+}
+
+interface Release {
+  id: string;
+  published: number;
+}
+
+async function releaseIndex(days: Set<string>, deadline?: AbortSignal) {
+  const feed = await readEcb("https://mid.ecb.europa.eu/rss/mid.xml", deadline);
+  const releases = new Map<string, Release>();
+  for (const [item] of feed.matchAll(/<item>[\s\S]*?<\/item>/g)) {
+    if (!item.includes("<title>Euro foreign exchange reference rates</title>")) continue;
+    const time = /<pubDate>([^<]+ [+-]\d{4})<\/pubDate>/.exec(item)?.[1];
+    const published = Date.parse(time ?? "");
+    if (!Number.isFinite(published) || published > Date.now()) throw new Error("Invalid ECB publication date");
+    const date = new Date(published).toISOString().slice(0, 10);
+    if (!days.has(date)) continue;
+    const id = /<link>https:\/\/mid\.ecb\.europa\.eu\/rel\/([a-f0-9]{32})\.xml<\/link>/.exec(item)?.[1];
+    if (!id || releases.has(date)) throw new Error("Invalid or ambiguous ECB publication");
+    releases.set(date, { id, published });
+  }
+  return releases;
+}
+
+function publicationTime(date: string, time?: string) {
+  const invalid = new Error("Invalid ECB release for " + date);
+  const offset = frankfurt.formatToParts(Date.parse(date)).find(p => p.type === "timeZoneName")!.value.slice(3);
+  const published = Date.parse(time + offset);
+  if (!Number.isFinite(published) || published > Date.now()) throw invalid;
+  const parts = Object.fromEntries(frankfurt.formatToParts(published).map(p => [p.type, p.value]));
+  if (time !== date + "T" + parts.hour + ":" + parts.minute + ":" + parts.second ||
+      new Date(published).toISOString().slice(0, 10) !== date) throw invalid;
+  return published;
+}
+
+async function searchReleases(days: Set<string>, start: string, end: string, deadline: AbortSignal) {
+  const body = '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:sear="searchReleases">' +
+    "<soapenv:Header/><soapenv:Body><sear:searchReleases>" +
+    "<releaseType>EuroForeignExchangeReferenceRates</releaseType>" +
+    "<startPublicationDate>" + start.split("-").reverse().join("/") + "</startPublicationDate>" +
+    "<endPublicationDate>" + end.split("-").reverse().join("/") + "</endPublicationDate>" +
+    "</sear:searchReleases></soapenv:Body></soapenv:Envelope>";
+  const response = await readEcb("https://mid.ecb.europa.eu/searchReleases", deadline, body);
+  const releases = new Map<string, Release>();
+  for (const [result] of response.matchAll(/<results>[\s\S]*?<\/results>/g)) {
+    if (!result.includes("<releaseType>EuroForeignExchangeReferenceRates</releaseType>")) continue;
+    const time = /<publicationDate>(\d{2})\/(\d{2})\/(\d{4}) (\d{2}:\d{2}:\d{2})<\/publicationDate>/.exec(result);
+    if (!time) throw new Error("Invalid ECB publication date");
+    const date = time[3] + "-" + time[2] + "-" + time[1];
+    if (!days.has(date)) continue;
+    const id = /<linkToPublication>https:\/\/mid\.ecb\.europa\.eu\/rel\/([a-f0-9]{32})\.xml<\/linkToPublication>/.exec(result)?.[1];
+    if (!id || releases.has(date)) throw new Error("Invalid or ambiguous ECB publication");
+    releases.set(date, { id, published: publicationTime(date, date + "T" + time[4]) });
+  }
+  return releases;
+}
+
+const releaseDay = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "UTC" });
+
+function parsePublication(date: string, xml: string, release?: Release): Publication {
+  const invalid = new Error("Invalid ECB release for " + date);
+  if (!xml || xml.length > 1_048_576 || xml.includes("<!") || xml.includes("\0")) throw invalid;
+  const header = /<escb:header>([\s\S]*?)<\/escb:header>/.exec(xml)?.[1];
+  const body = /<escb:body>\s*<escb:content>\s*<fx:eurofxref ([^<>]*)>([\s\S]*?)<\/fx:eurofxref>\s*<\/escb:content>\s*<\/escb:body>/.exec(xml);
+  const daily = body && /^\s*<fx:dailyrates id="([^"]+)">([\s\S]*?)<\/fx:dailyrates>\s*$/.exec(body[2]);
+  if (!/^\s*(?:<\?xml [^<>]*\?>\s*)?<escb:externalMessage [^<>]*>/.test(xml) ||
+      !xml.trimEnd().endsWith("</escb:externalMessage>") ||
+      !xml.includes('xmlns:escb="http://escb.ecb.int/MarketInformationDissemination"') ||
+      !xml.includes('xmlns:fx="http://escb.ecb.int/eurofxref"') ||
+      !header?.includes("<escb:releaseType>EuroForeignExchangeReferenceRates</escb:releaseType>") ||
+      !body || !/\brefcur="EUR"/.test(body[1]) || !/\brefamt="1"/.test(body[1]) ||
+      !daily || daily[1].replace(/^0/, "") !== releaseDay.format(Date.parse(date))) throw invalid;
+  for (const tag of ["escb:header", "escb:releaseType", "escb:publicationDateTime", "escb:body", "fx:eurofxref", "fx:dailyrates"]) {
+    if (xml.indexOf("<" + tag) !== xml.lastIndexOf("<" + tag)) throw invalid;
+  }
+  const time = /<escb:publicationDateTime>([^<]+)<\/escb:publicationDateTime>/.exec(header)?.[1];
+  const published = publicationTime(date, time);
+  if (release && published !== release.published) throw invalid;
+
+  function quote(currency: EuroRate["currency"]) {
+    const pattern = new RegExp('<fx:currency code="' + currency.toUpperCase() + '" [^<>]*?rate="([^"]+)"', "g");
+    const values = [...daily![2].matchAll(pattern)];
+    if (values.length !== 1) throw invalid;
+    const unitsPerEuro = values[0][1];
+    checkRate({ currency, date, unitsPerEuro });
+    return unitsPerEuro;
+  }
+  return { published_at: published / 1000, usd: quote("usd"), gbp: quote("gbp") };
+}
+
+async function savePublication(db: InvoiceDatabase, date: string, row: Publication) {
+  const conflict = db.dialect === "mysql" ? "ON DUPLICATE KEY UPDATE day=day" : "ON CONFLICT(day) DO NOTHING";
+  const result = await db.prepare(`INSERT INTO fiscal_ecb_publications(day,published_at,usd,gbp)
+    VALUES (?,?,?,?) ${conflict}`).bind(date, row.published_at, row.usd, row.gbp).run();
+  if (db.dialect === "mysql" || !result.meta.changes) {
+    const prior = await savedPublication(db, date);
+    if (prior?.published_at !== row.published_at || prior.usd !== row.usd || prior.gbp !== row.gbp)
+      throw new Error("Conflicting ECB publications");
+  }
 }
 
 // MID publishes the time and both quotes in one release. Keep them together for late Stripe events.
 async function publication(db: InvoiceDatabase | undefined, date: string): Promise<Publication> {
   const saved = await savedPublication(db, date);
   if (saved) return saved;
-  const feed = await readEcb("https://mid.ecb.europa.eu/rss/mid.xml");
-  let release: { id: string; published: number } | undefined;
-  for (const [item] of feed.matchAll(/<item>[\s\S]*?<\/item>/g)) {
-    if (!item.includes("<title>Euro foreign exchange reference rates</title>")) continue;
-    const time = /<pubDate>([^<]+ [+-]\d{4})<\/pubDate>/.exec(item)?.[1];
-    const published = Date.parse(time ?? "");
-    if (!Number.isFinite(published) || published > Date.now()) throw new Error("Invalid ECB publication date");
-    if (new Date(published).toISOString().slice(0, 10) !== date) continue;
-    const id = /<link>https:\/\/mid\.ecb\.europa\.eu\/rel\/([a-f0-9]{32})\.xml<\/link>/.exec(item)?.[1];
-    if (!id || release) throw new Error("Invalid or ambiguous ECB publication");
-    release = { id, published };
-  }
+  const release = (await releaseIndex(new Set([date]))).get(date);
   if (!release) throw new Error("Missing ECB publication for " + date);
-
   const xml = await readEcb("https://mid.ecb.europa.eu/rel/" + release.id + ".xml");
-  const stamp = frankfurt.formatToParts(release.published);
-  const localTime = Object.fromEntries(stamp.map(p => [p.type, p.value]));
-  const time = date + "T" + localTime.hour + ":" + localTime.minute + ":" + localTime.second;
-  const daily = /<fx:dailyrates id="([^"]+)">([\s\S]*?)<\/fx:dailyrates>/.exec(xml);
-  if (!xml.includes("<escb:releaseType>EuroForeignExchangeReferenceRates</escb:releaseType>") ||
-      !xml.includes("<escb:publicationDateTime>" + time + "</escb:publicationDateTime>") ||
-      !/<fx:eurofxref [^>]*refcur="EUR" refamt="1"/.test(xml) ||
-      !daily || Date.parse(daily[1] + " UTC") !== Date.parse(date))
-    throw new Error("Mismatched ECB publication for " + date);
+  const row = parsePublication(date, xml, release);
+  if (db) await savePublication(db, date, row);
+  return row;
+}
 
-  const quotes = daily[2];
-  function quote(currency: EuroRate["currency"]) {
-    const pattern = new RegExp('<fx:currency code="' + currency.toUpperCase() + '" [^>]*?rate="([^"]+)"', "g");
-    const values = [...quotes.matchAll(pattern)];
-    if (values.length !== 1) throw new Error("Missing or ambiguous ECB quote");
-    const unitsPerEuro = values[0][1];
-    checkRate({ currency, date, unitsPerEuro });
-    return unitsPerEuro;
+async function available<T>(result: Promise<T>) {
+  try {
+    return await result;
+  } catch (error) {
+    if (!(error instanceof EcbUnavailable)) throw error;
+    return null;
   }
-  const row = { published_at: release.published / 1000, usd: quote("usd"), gbp: quote("gbp") };
-  if (db) {
-    const conflict = db.dialect === "mysql" ? "ON DUPLICATE KEY UPDATE day=day" : "ON CONFLICT(day) DO NOTHING";
-    const result = await db.prepare(`INSERT INTO fiscal_ecb_publications(day,published_at,usd,gbp)
-      VALUES (?,?,?,?) ${conflict}`).bind(date, row.published_at, row.usd, row.gbp).run();
-    if (db.dialect === "mysql" || !result.meta.changes) {
-      const prior = await savedPublication(db, date);
-      if (prior?.published_at !== row.published_at || prior.usd !== row.usd || prior.gbp !== row.gbp)
-        throw new Error("Conflicting ECB publications");
+}
+
+export async function historicalRates(db: InvoiceDatabase, taxPoints: readonly number[], options: {
+  dryRun: boolean;
+  readRelease?: (day: string) => Promise<string | null>;
+}) {
+  if (!Array.isArray(taxPoints) || typeof options.dryRun !== "boolean") throw new Error("Invalid ECB rate request");
+  const pending = new Set<string>();
+  for (const taxPoint of taxPoints) {
+    const { date, open, hour } = businessDay(taxPoint);
+    if (open && hour >= requireReleaseFrom) pending.add(date);
+  }
+  const days = [...pending];
+  for (let i = 0; i < days.length; i += 100) {
+    const batch = days.slice(i, i + 100);
+    const { results } = await db.prepare(
+      "SELECT day FROM fiscal_ecb_publications WHERE day IN (" + batch.map(() => "?").join(",") + ")",
+    ).bind(...batch).all<{ day: string }>();
+    for (const row of results) pending.delete(row.day);
+  }
+
+  async function accept(date: string, xml: string, release?: Release) {
+    const row = parsePublication(date, xml, release);
+    if (!options.dryRun) await savePublication(db, date, row);
+    pending.delete(date);
+  }
+
+  if (options.readRelease) {
+    for (const date of pending) {
+      const xml = await options.readRelease(date);
+      if (xml !== null) await accept(date, xml);
     }
   }
-  return row;
+  const end = businessDay(Math.floor(Date.now() / 1000)).date;
+  const start = new Date(Date.parse(end) - 45 * day).toISOString().slice(0, 10);
+  const recent = new Set([...pending].filter(date => date >= start && date <= end));
+  if (recent.size) {
+    const deadline = AbortSignal.timeout(35_000);
+    const feed = await available(releaseIndex(recent, deadline));
+    const releases = [...(feed ?? [])];
+    for (const [date] of releases) recent.delete(date);
+    if (recent.size) {
+      const search = await available(searchReleases(recent, start, end, deadline));
+      if (search) releases.push(...search);
+    }
+    for (let i = 0; i < releases.length && !deadline.aborted; i += 4) {
+      const batch = releases.slice(i, i + 4);
+      const files = await Promise.all(batch.map(([, release]) =>
+        available(readEcb("https://mid.ecb.europa.eu/rel/" + release.id + ".xml", deadline))));
+      for (const [index, [date, release]] of batch.entries()) {
+        const xml = files[index];
+        if (xml !== null) await accept(date, xml, release);
+      }
+    }
+  }
+  return { missing: [...pending].sort() };
 }
 
 export async function collectEuroPublication(db: InvoiceDatabase, now: number) {

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nivcoo\Invoicing\Tests;
 
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
@@ -12,6 +13,7 @@ use Illuminate\Support\Facades\Schema;
 use LogicException;
 use Nivcoo\Invoicing\Contracts\InvoicePresenter;
 use Nivcoo\Invoicing\Facades\Invoicing;
+use Nivcoo\Invoicing\HistoricalRates;
 use Nivcoo\Invoicing\InvoicingException;
 use Nivcoo\Invoicing\InvoicePresentation;
 use Nivcoo\Invoicing\InvoicingServiceProvider;
@@ -25,6 +27,11 @@ final class InvoicingTest extends TestCase
     protected function getPackageProviders($app): array
     {
         return [InvoicingServiceProvider::class];
+    }
+
+    protected function defineEnvironment($app): void
+    {
+        $app['config']->set('invoicing.schedule_rates', true);
     }
 
     protected function setUp(): void
@@ -77,6 +84,64 @@ final class InvoicingTest extends TestCase
             'accountId' => 42, 'invoiceRef' => 'order-1', 'eventRef' => 'refund-1', 'source' => 'credit-1',
             'taxPoint' => 1782867600, 'amount' => 240, 'reason' => 'Remboursement partiel',
         ]);
+    }
+
+    public function test_laravel_can_schedule_the_rate_collector(): void
+    {
+        $events = collect(app(Schedule::class)->events())->filter(
+            fn ($event) => str_contains((string) $event->command, 'invoicing:collect-rates')
+        );
+        $event = $events->sole();
+        self::assertSame('0 17-22 * * *', $event->expression);
+        self::assertSame('Europe/Sofia', $event->timezone);
+        self::assertTrue($event->withoutOverlapping);
+        self::assertTrue($event->runInBackground);
+    }
+
+    public function test_historical_rates_are_checked_before_numbering_and_reused_offline(): void
+    {
+        $rates = app(HistoricalRates::class);
+        $rates->includeSale(['currency' => 'eur']);
+        self::assertSame([], $rates->prepare());
+        $this->assertThrows(fn () => $rates->includeSale(['currency' => 'usd']), InvoicingException::class);
+
+        $time = strtotime('2025-07-01 17:00:00 UTC');
+        $rates->includeSale(['currency' => 'usd', 'taxPoint' => $time]);
+        $rates->includeSale(['currency' => 'gbp', 'taxPoint' => $time + 60]);
+        $file = $this->directory.'/2025-07-01.xml';
+        file_put_contents($file, '<invalid/>');
+        $this->assertThrows(fn () => $rates->prepare($this->directory), InvoicingException::class);
+        file_put_contents($file, <<<'XML'
+            <escb:externalMessage xmlns:escb="http://escb.ecb.int/MarketInformationDissemination">
+              <escb:header>
+                <escb:releaseType>EuroForeignExchangeReferenceRates</escb:releaseType>
+                <escb:publicationDateTime>2025-07-01T15:55:05</escb:publicationDateTime>
+              </escb:header>
+              <escb:body><escb:content>
+                <fx:eurofxref refcur="EUR" refamt="1" xmlns:fx="http://escb.ecb.int/eurofxref">
+                  <fx:dailyrates id="01 July 2025">
+                    <fx:currency code="USD" rate="1.25"/>
+                    <fx:currency code="GBP" rate="0.75"/>
+                  </fx:dailyrates>
+                </fx:eurofxref>
+              </escb:content></escb:body>
+            </escb:externalMessage>
+            XML);
+        $ledger = DB::connection('ledger');
+        self::assertSame([], $rates->prepare($this->directory, dryRun: true));
+        self::assertFalse($ledger->table('fiscal_ecb_publications')->exists());
+        self::assertSame([], $rates->prepare($this->directory));
+        unlink($file);
+        self::assertSame([], $rates->prepare());
+        $row = $ledger->table('fiscal_ecb_publications')->sole();
+        self::assertSame(strtotime('2025-07-01 13:55:05 UTC'), $row->published_at);
+        self::assertFalse($ledger->table('fiscal_documents')->exists());
+        $sale = $this->sale([
+            'historical' => ['reference' => 'source-1', 'issuedAt' => $time],
+            'currency' => 'usd', 'taxPoint' => $time,
+        ]);
+        self::assertSame('1.25', $sale['euro']['rate']['unitsPerEuro']);
+        self::assertSame('0000000001', $sale['number']);
     }
 
     public function test_historical_sales_keep_their_issue_date_and_source_reference(): void
