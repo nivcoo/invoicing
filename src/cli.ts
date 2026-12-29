@@ -6,7 +6,8 @@ import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { filesystemArchive } from "./filesystem.js";
-import { brandSnapshot } from "./brand.js";
+import { brandSnapshot, documentBrand } from "./brand.js";
+import { missingInvoiceFields } from "./ledger.js";
 import { translationLanguage } from "./format.js";
 import { initializeSqlite, sqliteDatabase, sqliteSchema } from "./sqlite.js";
 import { verifyBoundSeries } from "./config.js";
@@ -14,9 +15,9 @@ import { supportsCurrency } from "./model.js";
 import {
   collectEuroPublication, documentFormat, euVatQuarterCsv, existingDocument, fiscalHistory, fiscalInvoiceNumber,
   historicalRates, invoiceSeries, invoiceTotals,
-  issueCredit, issueInvoice, languageFor, priceLine, readDocumentPdf, renderPaymentReceipt, salesJournalCsv, settleInvoice,
+  issueCredit, issueInvoice, languageFor, priceLine, readDocumentPdf, renderDocument, renderPaymentReceipt, salesJournalCsv, settleInvoice,
   type CreditAllocation, type DocumentFormat, type FiscalAmounts, type FiscalBrand, type FiscalCustomer, type FiscalParty,
-  type FrenchTerms, type InvoiceDatabase, type InvoiceNumbering, type Invoicing, type PriceLineInput,
+  type FrenchTerms, type InvoiceDatabase, type InvoiceDates, type InvoiceNumbering, type Invoicing, type PriceLineInput,
 } from "./index.js";
 
 type Input = Record<string, unknown>;
@@ -105,6 +106,16 @@ function fields<T extends object>(value: unknown, allowed: (keyof T)[]) {
   if (Object.keys(data).some(key => !allowed.includes(key as keyof T)))
     throw new RequestError("Unknown invoice setting");
   return data as T;
+}
+
+function invoiceDates(value: unknown): InvoiceDates | undefined {
+  if (value === undefined) return;
+  const { paidAt, requestedAt, transactionOnly } = fields<InvoiceDates>(value, ["paidAt", "requestedAt", "transactionOnly"]);
+  return {
+    paidAt: integer(paidAt, "paidAt"),
+    ...(requestedAt === undefined ? {} : { requestedAt: integer(requestedAt, "requestedAt") }),
+    ...(transactionOnly === undefined ? {} : { transactionOnly }),
+  };
 }
 
 function formatFor(options: Input, country: string) {
@@ -262,17 +273,31 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
     return { ok: true };
   }
   const account = { id: accountId };
-  const event = identifier(input.eventRef, "eventRef");
-  const taxPoint = integer(input.taxPoint, "taxPoint");
   const options = object(input.config);
   const country = base.seller.country;
+  if (command === "render-invoice") {
+    fields<Input>(input, ["config", "accountId", "invoiceRef", "number", "invoiceDates"]);
+    const number = text(input.number, "number");
+    const dates = invoiceDates(input.invoiceDates);
+    const original = await existingDocument(config, account, invoice, invoice);
+    if (!original || original.original || original.number !== number || !await readDocumentPdf(config, accountId, number))
+      throw new RequestError("Invoice not found");
+    const { brand } = await presentation(options, country, { brand: original.brand.key }, original.format);
+    const document = dates ? { ...original, invoiceDates: dates } : original;
+    const pdf = await renderDocument(document, documentBrand(original, brand), {
+      allowMissing: missingInvoiceFields(original),
+    });
+    return { base64: Buffer.from(pdf).toString("base64") };
+  }
+  const event = identifier(input.eventRef, "eventRef");
+  const taxPoint = integer(input.taxPoint, "taxPoint");
   const archive = config.test && options.archive === undefined ? null : filesystemArchive(text(options.archive, "archive"), country);
   if (command === "invoice") {
     if (input.status !== undefined && input.status !== "paid") throw new RequestError("Invalid invoice status");
     fields<Input>(input, [
       "config", "accountId", "invoiceRef", "eventRef", "taxPoint", "issuedAt", "status", "brand", "language", "presentation",
       "currency", "customer", "taxReason", "taxBasis", "mentions", "euConsumerVat", "france", "lines", "totals",
-      "allowMissing", "dailyRateFallback",
+      "allowMissing", "dailyRateFallback", "invoiceDates",
     ]);
     const { allowMissing } = input;
     if (allowMissing !== undefined && !Array.isArray(allowMissing)) throw new RequestError("Invalid invoice options");
@@ -290,7 +315,8 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
       "purchaseOrder", "dueAt", "earlyPaymentDiscount", "latePaymentRate",
     ]);
     const document = await issueInvoice(issuance, account, event, invoice, amounts, {
-      issuedAt, allowMissing, dailyRateFallback: input.dailyRateFallback as boolean | undefined,
+      issuedAt, allowMissing, invoiceDates: invoiceDates(input.invoiceDates),
+      dailyRateFallback: input.dailyRateFallback as boolean | undefined,
     });
     if (input.status === "paid") await settleInvoice(config, accountId, invoice, input.status);
     return document;
@@ -335,7 +361,7 @@ async function batch(db?: InvoiceDatabase) {
   for await (const line of lines) {
     try {
       const { command, input } = object(JSON.parse(line));
-      if (db ? command !== "invoice" && command !== "credit" : command !== "receipt")
+      if (db ? command !== "invoice" && command !== "credit" && command !== "render-invoice" : command !== "receipt")
         throw new RequestError("Invalid batch command");
       const data = object(input);
       const result = db ? await execute(String(command), data, db, settings(data.config)) : await receipt(data);
@@ -351,7 +377,8 @@ async function batch(db?: InvoiceDatabase) {
 
 async function main() {
   const command = process.argv[2];
-  const commands = ["schema", "init", "check", "invoice", "credit", "batch", "receipt", "receipt-batch", "settle", "history", "pdf", "journal", "vat", "collect-rates", "historical-rates"];
+  const commands = ["schema", "init", "check", "invoice", "credit", "batch", "receipt", "receipt-batch", "settle", "history",
+    "pdf", "render-invoice", "journal", "vat", "collect-rates", "historical-rates"];
   if (process.argv.length !== 3 || !commands.includes(command))
     throw new RequestError("Expected one of " + commands.join(", "));
   if (command === "batch") return withDatabase(null, batch);
@@ -413,7 +440,7 @@ async function withDatabase(init: ReturnType<typeof settings> | null, run: (db: 
 
 const publicErrors = new Set([
   "Invalid payment receipt", "Fiscal brand mismatch", "Invalid fiscal brand", "Invalid fiscal logo dimensions",
-  "Invalid invoice options", "Invalid fiscal address", "Invalid invoice issue date", "Invoice precedes the last fiscal document",
+  "Invalid invoice options", "Invalid invoice dates", "Invalid fiscal address", "Invalid invoice issue date", "Invoice precedes the last fiscal document",
   "Invalid ECB publication date", "Invalid or ambiguous ECB publication", "Invalid ECB exchange rate",
   "Conflicting ECB publications",
   "Fiscal series mismatch", "Fiscal series exhausted", "Fiscal replay mismatch", "Fiscal document identity mismatch",

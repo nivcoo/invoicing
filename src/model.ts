@@ -118,7 +118,14 @@ export interface CreditAllocation {
   quantity?: number;
 }
 
+export interface InvoiceDates {
+  paidAt: number;
+  requestedAt?: number;
+  transactionOnly?: boolean;
+}
+
 export interface FiscalDocument extends FiscalAmounts {
+  invoiceDates?: InvoiceDates;
   euro?: { rate: EuroRate; net: number; vat: number };
   format?: DocumentFormat;
   france?: FrenchTerms;

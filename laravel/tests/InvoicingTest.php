@@ -271,6 +271,25 @@ final class InvoicingTest extends TestCase
         self::assertSame(0, DB::connection('ledger')->table('fiscal_documents')->count());
     }
 
+    public function test_rendering_in_a_batch_does_not_replace_the_original_invoice_or_reserve_a_number(): void
+    {
+        $paidAt = 1738071000;
+        $number = $this->sale(['taxPoint' => $paidAt, 'issuedAt' => $paidAt + 86400])['number'];
+        $original = Invoicing::pdf(42, $number);
+        $copy = Invoicing::batch(fn () => Invoicing::renderInvoice(42, 'order-1', $number, [
+            'paidAt' => $paidAt, 'requestedAt' => $paidAt,
+        ]));
+        self::assertStringStartsWith('%PDF-', $copy);
+        self::assertNotSame($original, $copy);
+        self::assertSame($original, Invoicing::pdf(42, $number));
+        self::assertStringEqualsFile(config('invoicing.archive').'/'.$number.'.pdf', $original);
+        self::assertSame(1, FiscalDocument::count());
+        $this->assertThrows(fn () => Invoicing::renderInvoice(43, 'order-1', $number), InvoicingException::class);
+        $credit = $this->credit();
+        self::assertSame('0000000002', $credit['number']);
+        $this->assertThrows(fn () => Invoicing::renderInvoice(42, 'order-1', $credit['number']), InvoicingException::class);
+    }
+
     public function test_receipt_batches_do_not_consume_fiscal_numbers_or_share_a_transaction_with_issuance(): void
     {
         config(['invoicing.receipt_archive' => $this->directory.'/receipts']);

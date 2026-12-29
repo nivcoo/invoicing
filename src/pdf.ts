@@ -20,6 +20,17 @@ const sofia = calendar("Europe/Sofia");
 const paris = calendar("Europe/Paris");
 
 function checkDocument(doc: FiscalDocument, allowMissing?: readonly OptionalInvoiceField[]) {
+  if (doc.invoiceDates !== undefined) {
+    const dates = doc.invoiceDates;
+    if (doc.original || !dates || typeof dates !== "object" || Array.isArray(dates) ||
+        Object.keys(dates).some(key => key !== "paidAt" && key !== "requestedAt" && key !== "transactionOnly") ||
+        (dates.transactionOnly !== undefined && typeof dates.transactionOnly !== "boolean") ||
+        (dates.transactionOnly && dates.requestedAt !== undefined) ||
+        !Number.isSafeInteger(dates.paidAt) || dates.paidAt < 1 || dates.paidAt > doc.issuedAt ||
+        (dates.requestedAt !== undefined && (!Number.isSafeInteger(dates.requestedAt) ||
+          dates.requestedAt < dates.paidAt || dates.requestedAt > doc.issuedAt)))
+      throw new Error("Invalid invoice dates");
+  }
   const currency = doc.currency.toLowerCase();
   if (!isInvoiceNumber(doc.seller.country, doc.number) || !supportsCurrency(doc.seller.country, currency) ||
       (currency === "eur" ? doc.euro !== undefined : !doc.euro) || !doc.lines.length ||
@@ -140,9 +151,11 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
 
   newPage();
   const issued = date(doc.issuedAt);
-  const transaction = date(doc.taxPoint);
-  if (!doc.original && issued === transaction) {
-    field(both("date"), issued, margin, 456 - margin);
+  const transaction = date(doc.invoiceDates?.paidAt ?? doc.taxPoint);
+  const requested = doc.invoiceDates?.requestedAt;
+  const sameDay = (requested === undefined ? issued : date(requested)) === transaction;
+  if (!doc.original && (sameDay || doc.invoiceDates?.transactionOnly)) {
+    field(doc.invoiceDates ? labels.transactionDate : both("date"), transaction, margin, 456 - margin);
   } else {
     field(both("issueDate"), issued, margin, 194);
     field(doc.original ? both("taxPoint") : labels.transactionDate, transaction, 244, 212);

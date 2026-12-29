@@ -310,6 +310,7 @@ export INVOICING_DATABASE_URL="$PWD/test.sqlite"
 | `settle` | `accountId`, `invoiceRef`, `status` parmi `paid`, `void` ou `uncollectible` | `{ok: true}` |
 | `history` | `accountId`, éventuellement `cursor` ou `limit` (1 à 100) et `offset` | `items`, `next` et, avec pagination explicite, `total` et `limit` |
 | `pdf` | `accountId` et soit `number` de la pièce, soit `invoiceRef` de la vente | `{base64}` |
+| `render-invoice` | `accountId`, `invoiceRef`, `number` et éventuellement `invoiceDates` pour produire une copie de la facture enregistrée | `{base64}` |
 | `journal`, `vat` | `month` comme `2026-09` ou `quarter` comme `2026-Q3` respectivement | `{csv}` |
 | `collect-rates` | Aucune | `{ok: true}` |
 | `historical-rates` | `taxPoints` (secondes Unix), `dryRun` (booléen), `directory` et `dailyRateFallback` facultatifs | `{missing: string[], daily?: string[]}` |
@@ -429,6 +430,18 @@ Le registre utilise par défaut la date de l’émission. Pour renseigner une da
 
 Une date future ou antérieure à la dernière pièce du registre est refusée. Plusieurs pièces peuvent partager la même seconde. Une nouvelle demande pour la même vente conserve le numéro, la date et le PDF initial. Garder les mêmes références, le même `taxPoint` et la même date si elle est fournie.
 
+### Dates affichées et copie d’une facture
+
+Pour afficher la date de paiement comme date de l’opération, passer `invoiceDates` à la racine de la vente PHP ou JSON, ou dans les options de `issueInvoice`. Les dates sont des secondes Unix. Le moteur compare les jours dans le fuseau du vendeur.
+
+- `{ "paidAt": 1751284800 }` affiche la date de l’opération et ajoute la date d’émission si les jours diffèrent.
+- Avec `requestedAt`, la comparaison porte sur la demande et le paiement. Une demande traitée le lendemain garde ainsi la présentation choisie le jour de la demande.
+- `transactionOnly: true` affiche uniquement la date de l’opération. Cette option exclut `requestedAt`.
+
+Ces options de présentation ne modifient ni `issuedAt`, ni `taxPoint`, ni le journal. Vérifier les mentions applicables avant de choisir la présentation. Les avoirs gardent leurs propres dates.
+
+En Laravel, `$invoicing->renderInvoice($accountId, $invoiceRef, $number, $invoiceDates)` renvoie les octets d’une copie. Le dernier argument est facultatif. Le moteur vérifie l’identité de la facture, le PDF enregistré et le logo, puis réutilise les données et le format enregistrés. Cette opération ne réserve aucun numéro et ne remplace ni le PDF du registre ni l’archive. La méthode `pdf()` continue de renvoyer l’original.
+
 ### Données absentes
 
 Par défaut, le nom, le pays et l’adresse du client sont obligatoires. Pour une facture d’un vendeur bulgare, l’application peut fournir explicitement `customer.address: null` et `allowMissing: ["customer.address"]` après vérification des obligations applicables. En PHP et JSON, placer l’option à la racine de la vente. En JavaScript, utiliser le sixième argument de `issueInvoice` ou le troisième de `renderDocument`.
@@ -439,7 +452,7 @@ Lorsque les données établissent uniquement qu’aucune TVA n’a été factur�
 
 ### Passage à la version 3
 
-Le sixième argument JavaScript accepte uniquement les options facultatives `issuedAt`, `dailyRateFallback` et `allowMissing`. En PHP et JSON, transmettre la date directement dans `issuedAt`. Utiliser `invoiceRef` pour identifier la vente et `eventRef` pour l’événement. Les commandes `invoice` et `credit` refusent les champs inconnus. Le schéma SQL reste identique et les documents déjà numérotés restent intacts.
+Le sixième argument JavaScript accepte uniquement les options facultatives `issuedAt`, `invoiceDates`, `dailyRateFallback` et `allowMissing`. En PHP et JSON, transmettre la date directement dans `issuedAt`. Utiliser `invoiceRef` pour identifier la vente et `eventRef` pour l’événement. Les commandes `invoice` et `credit` refusent les champs inconnus. Le schéma SQL reste identique et les documents déjà numérotés restent intacts.
 
 ### Avoirs partiels ou complets
 

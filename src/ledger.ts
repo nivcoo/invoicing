@@ -1,16 +1,17 @@
 import { createHash } from "node:crypto";
 import { fiscalPosition, seriesFor, verifySeries, type FiscalAccount, type FiscalLedger, type Invoicing } from "./config.js";
 import {
-  checkCustomer, supportsCurrency, type CreditAllocation, type FiscalAmounts, type IssuedDocument, type OptionalInvoiceField,
+  checkCustomer, supportsCurrency, type CreditAllocation, type FiscalAmounts, type InvoiceDates, type IssuedDocument, type OptionalInvoiceField,
 } from "./model.js";
 import { loadEuroRate, toEuroMinor } from "./exchange.js";
 import { renderDocument } from "./pdf.js";
-import { brandSnapshot, creditBrand } from "./brand.js";
+import { brandSnapshot, documentBrand } from "./brand.js";
 import { documentFormat } from "./format.js";
 import { creditAmounts, type CreditedLine } from "./amounts.js";
 import { identifier, testFlag } from "./database.js";
 
 export interface InvoiceOptions {
+  invoiceDates?: InvoiceDates;
   issuedAt?: number;
   dailyRateFallback?: boolean;
   allowMissing?: readonly OptionalInvoiceField[];
@@ -111,6 +112,13 @@ async function creditedLines(config: Invoicing, original: string, next: number) 
   return results;
 }
 
+export function missingInvoiceFields(doc: IssuedDocument): OptionalInvoiceField[] {
+  const fields: OptionalInvoiceField[] = [];
+  if (doc.customer.address === null) fields.push("customer.address");
+  if (doc.taxReason === "untaxed" && !doc.taxBasis) fields.push("taxBasis");
+  return fields;
+}
+
 async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, credit?: {
   original: IssuedDocument; adjustment: Adjustment;
 }) {
@@ -187,6 +195,7 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
     const { currency, taxPoint, taxReason, taxBasis, euConsumerVat, mentions, lines, net, vat, gross } = amounts;
     const doc: IssuedDocument = {
       customer, currency, taxPoint, taxReason, lines, net, vat, gross, format,
+      ...(issue.invoiceDates !== undefined ? { invoiceDates: issue.invoiceDates } : {}),
       ...(taxBasis !== undefined ? { taxBasis } : {}),
       ...(euConsumerVat ? { euConsumerVat } : {}),
       ...(mentions ? { mentions } : {}),
@@ -200,11 +209,8 @@ async function persist(config: Invoicing, account: FiscalAccount, issue: Issue, 
         ...(credit.adjustment.allocations ? { allocations: credit.adjustment.allocations } : {}),
       } : null,
     };
-    const pdf = await renderDocument(doc, credit ? creditBrand(credit.original, config.brand) : config.brand, {
-      allowMissing: credit ? [
-        ...(credit.original.customer.address === null ? ["customer.address" as const] : []),
-        ...(credit.original.taxReason === "untaxed" ? ["taxBasis" as const] : []),
-      ] : issue.allowMissing,
+    const pdf = await renderDocument(doc, credit ? documentBrand(credit.original, config.brand) : config.brand, {
+      allowMissing: credit ? missingInvoiceFields(credit.original) : issue.allowMissing,
     });
     if (pdf.byteLength > 1500000) throw new Error("Fiscal PDF too large");
     if (await insertDocument(config, account, issue, doc, pdf, position.next, lastNumber)) {
@@ -252,10 +258,10 @@ export async function issueInvoice(config: Invoicing, account: FiscalAccount, ev
   if (!options || typeof options !== "object" || Array.isArray(options) ||
       (options.dailyRateFallback !== undefined && typeof options.dailyRateFallback !== "boolean") ||
       (options.dailyRateFallback && amounts.currency === "eur") ||
-      Object.keys(options).some(key => key !== "issuedAt" && key !== "allowMissing" && key !== "dailyRateFallback"))
+      Object.keys(options).some(key => key !== "issuedAt" && key !== "allowMissing" && key !== "dailyRateFallback" && key !== "invoiceDates"))
     throw new Error("Invalid invoice options");
-  const { issuedAt, allowMissing, dailyRateFallback } = options;
-  return persist(config, account, { event, source: invoice, invoice, amounts, issuedAt, allowMissing, dailyRateFallback });
+  const { issuedAt, allowMissing, dailyRateFallback, invoiceDates } = options;
+  return persist(config, account, { event, source: invoice, invoice, amounts, issuedAt, allowMissing, dailyRateFallback, invoiceDates });
 }
 
 export async function issueCredit(config: Invoicing, account: FiscalAccount, event: string, invoice: string,

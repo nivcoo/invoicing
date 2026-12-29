@@ -89,6 +89,23 @@ test("Bulgarian invoices require an explicit exception for a null customer addre
   assert.equal(csv.match(/;"Example Buyer";"BG";"";/g)?.length, 2);
 });
 
+test("invoice payment dates are presentation data and do not alter the sequence or credits", async t => {
+  const { config, account, amounts, taxPoint: now } = await ledger(t, 4000000001);
+  const invoiceDates = { paidAt: now - 86400, requestedAt: now - 86400 };
+  const sale = { ...amounts, taxPoint: now - 172800 };
+  const issue = () => issueInvoice(config, account, "payment", "sale", sale, { invoiceDates });
+  const doc = await issue();
+  assert.equal(doc.issuedAt, now);
+  assert.equal(doc.taxPoint, sale.taxPoint);
+  assert.deepEqual(doc.invoiceDates, invoiceDates);
+  assert.deepEqual(await issue(), doc);
+  const credit = await issueCredit(config, account, "refund", "sale", doc, {
+    source: "refund", taxPoint: now, reason: "Refund", amount: sale.gross,
+  });
+  assert.equal(credit.number, "4000000002");
+  assert.equal(credit.invoiceDates, undefined);
+});
+
 test("explicit invoice dates preserve chronology and replay the original document", async t => {
   const { config, account, amounts, issue, taxPoint: now } = await ledger(t, 4000000001);
   const issuedAt = Date.UTC(2025, 5, 30, 12) / 1000;

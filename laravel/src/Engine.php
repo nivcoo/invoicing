@@ -79,7 +79,7 @@ final class Engine
         $data['config'] = $this->settings($options, $command);
         $runtime = [$options['node'], __DIR__.'/../../runtime/invoicing.mjs'];
         try {
-            if ($batch !== null && $options['timeout'] > 0 && in_array($command, ['invoice', 'credit', 'receipt'], true)) {
+            if ($batch !== null && $options['timeout'] > 0 && in_array($command, ['invoice', 'credit', 'receipt', 'render-invoice'], true)) {
                 return $batch->run($runtime, $environment, $command, $data, $options['timeout']);
             }
 
@@ -108,7 +108,7 @@ final class Engine
             'firstNumber' => $options['first_number'],
             'numbering' => (object) array_filter($options['numbering'], static fn ($value) => $value !== null),
         ];
-        if (! in_array($command, ['invoice', 'credit', 'check', 'receipt'], true)) {
+        if (! in_array($command, ['invoice', 'credit', 'check', 'receipt', 'render-invoice'], true)) {
             return $settings;
         }
 
@@ -116,7 +116,7 @@ final class Engine
         $settings['brands'] = (object) ($options['brands'] ?? []);
         $settings['language'] = $options['language'];
         $settings['format'] = (object) $options['format'];
-        if ($command === 'receipt') {
+        if ($command === 'receipt' || $command === 'render-invoice') {
             return $settings;
         }
         $archive = $command === 'credit' ? ($options['credit_archive'] ?? $options['archive']) : $options['archive'];

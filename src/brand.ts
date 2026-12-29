@@ -19,7 +19,7 @@ export function brandSnapshot(brand: FiscalBrand) {
   return { ...(key ? { key } : {}), name, footer, ...logoSize(brand), logoSha256: logoHash(brand) };
 }
 
-export function creditBrand(original: IssuedDocument, brand: FiscalBrand) {
+export function documentBrand(original: IssuedDocument, brand: FiscalBrand) {
   if (original.brand.key !== brand.key || original.brand.logoSha256 !== logoHash(brand))
     throw new Error("Fiscal brand mismatch");
   return { ...brand, ...original.brand };

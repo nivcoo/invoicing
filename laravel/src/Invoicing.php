@@ -88,6 +88,16 @@ final class Invoicing
         return $this->readPdf($accountId, ['invoiceRef' => $invoiceRef]);
     }
 
+    public function renderInvoice(string|int $accountId, string $invoiceRef, string $number, ?array $invoiceDates = null): string
+    {
+        $data = compact('accountId', 'invoiceRef', 'number');
+        if ($invoiceDates !== null) {
+            $data['invoiceDates'] = $invoiceDates;
+        }
+
+        return $this->decodePdf($this->engine->run('render-invoice', $data));
+    }
+
     public function download(string|int $accountId, string $number): Response
     {
         return new Response($this->pdf($accountId, $number), 200, [

@@ -103,6 +103,30 @@ test("batch processes one document at a time and stops on a sanitized error", t 
   assert.equal(run(url, "history", { config, accountId }).items.length, 2);
 });
 
+test("render-invoice preserves the original, verifies its identity and only accepts presentation dates", async t => {
+  const call = ledger(t);
+  const paidAt = taxPoint - 2 * 86400;
+  const invoiceDates = { paidAt, transactionOnly: true };
+  const sale = call("invoice", { ...invoice, taxPoint: paidAt });
+  const request = { config, accountId, invoiceRef, number: sale.number, invoiceDates };
+  const original = call("pdf", { config, accountId, number: sale.number });
+  const { base64 } = call("render-invoice", request);
+  const pdf = await PDFDocument.load(base64, { updateMetadata: false });
+  assert.equal(pdf.getCreationDate()?.getTime(), sale.issuedAt * 1000);
+  assert.notEqual(base64, original.base64);
+  assert.deepEqual(call("pdf", { config, accountId, invoiceRef }), original);
+  assert.deepEqual(call("invoice", { ...invoice, taxPoint: paidAt }), sale);
+  const otherLogo = { ...config.brand, svg: config.brand.svg.replace('r="15"', 'r="9"') };
+  for (const invalid of [{ accountId: "other" }, { invoiceRef: "missing" }, { number: "1" }, { snapshot: sale },
+    { invoiceDates: { ...invoiceDates, requestedAt: paidAt } }, { invoiceDates: { ...invoiceDates, transactionOnly: "yes" } },
+    { invoiceDates: { ...invoiceDates, issuedAt: paidAt } }, { invoiceDates: { paidAt: taxPoint + 86400 } },
+    { config: { ...config, brand: otherLogo } }])
+    call("render-invoice", { ...request, ...invalid }, false);
+  const next = call("invoice", { ...invoice, invoiceRef: "order-2", eventRef: "payment-2", invoiceDates });
+  assert.equal(next.number, "0000000002");
+  assert.deepEqual(next.invoiceDates, invoiceDates);
+});
+
 test("the CLI accepts a null Bulgarian customer address only when listed in allowMissing", t => {
   const call = ledger(t);
   const sale = { ...invoice, customer: { ...invoice.customer, address: null } };
@@ -148,6 +172,7 @@ test("an unclassified VAT amount requires explicit consent and never implies an 
   assert.equal(issued.vat, 0);
   assert.equal(issued.net, issued.gross);
   assert.equal("taxBasis" in issued, false);
+  assert.ok(call("render-invoice", { config, accountId, invoiceRef, number: issued.number }).base64);
   assert.deepEqual(call("invoice", sale), issued);
   call("invoice", { ...sale, allowMissing: ["customer.address"] }, false);
   const adjustment = {

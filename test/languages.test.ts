@@ -99,6 +99,47 @@ test("invoices share a single issue and transaction date only on the issuer's lo
   assert.ok(values.includes("30/11/2026"));
 });
 
+test("invoice payment dates use local days and keep the real issue timestamp", async t => {
+  const brand = { ...await pdfAssets(logo, []), name: "Démo", footer: "Démo" };
+  const doc = sample("BG", "fr", false);
+  const draw = t.mock.method(PDFPage.prototype, "drawText");
+  const paidAt = time - 90 * 60;
+  doc.issuedAt = time + 22 * 3600;
+  doc.taxPoint = paidAt - 86400;
+  async function render(requestedAt?: number) {
+    doc.invoiceDates = { paidAt, requestedAt };
+    draw.mock.resetCalls();
+    const pdf = await PDFDocument.load(await renderDocument(doc, brand));
+    assert.equal(pdf.getCreationDate()?.getTime(), doc.issuedAt * 1000);
+    return draw.mock.calls.map(call => call.arguments[0]);
+  }
+
+  for (const requestedAt of [paidAt, time, doc.issuedAt - 1]) {
+    const values = await render(requestedAt);
+    assert.ok(values.some(value => value.endsWith(" / Date de l’opération")));
+    assert.equal(values.filter(value => value === "01.12.2026").length, 1);
+    assert.ok(!values.includes("02.12.2026"));
+    assert.ok(!values.some(value => value.includes("émission") || value.includes("Fait générateur")));
+  }
+  for (const requestedAt of [undefined, doc.issuedAt]) {
+    const values = await render(requestedAt);
+    assert.ok(values.some(value => value.endsWith(" / Date d’émission")));
+    assert.ok(values.some(value => value.endsWith(" / Date de l’opération")));
+    assert.ok(values.includes("01.12.2026"));
+    assert.ok(values.includes("02.12.2026"));
+    assert.ok(!values.includes("30.11.2026"));
+  }
+  draw.mock.resetCalls();
+  doc.invoiceDates = { paidAt, transactionOnly: true };
+  await renderDocument(doc, brand);
+  const values = draw.mock.calls.map(call => call.arguments[0]);
+  assert.ok(values.some(value => value.endsWith(" / Date de l’opération")));
+  assert.ok(values.includes("01.12.2026"));
+  assert.ok(!values.includes("02.12.2026"));
+  for (const requestedAt of [0, paidAt - 1, time + 0.1, doc.issuedAt + 1])
+    await assert.rejects(render(requestedAt), /Invalid invoice dates/);
+});
+
 test("rendering a null customer address requires a Bulgarian seller and an explicit exception", async () => {
   const brand = { ...await pdfAssets(logo, []), name: "Démo", footer: "Démo" };
   const options = { allowMissing: ["customer.address"] } as const;
