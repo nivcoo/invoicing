@@ -37,7 +37,7 @@ final class IssuanceBatch
             $this->environment = $environment;
             $this->input = new InputStream;
             $this->process = $this->factory->forever()->env($environment)
-                ->input($this->input)->start([...$runtime, 'batch']);
+                ->input($this->input)->start([...$runtime, $command === 'receipt' ? 'receipt-batch' : 'batch']);
             $this->remaining = 256;
         }
 

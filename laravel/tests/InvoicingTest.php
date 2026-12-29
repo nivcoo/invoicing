@@ -243,6 +243,54 @@ final class InvoicingTest extends TestCase
         self::assertSame(2, FiscalDocument::count());
     }
 
+    public function test_payment_receipts_use_the_private_archive_inside_transactions_without_a_ledger(): void
+    {
+        $receipts = $this->directory.'/receipts';
+        $number = Invoicing::receiptNumber('payment-42');
+        self::assertSame('R-'.strtoupper(substr(hash('sha256', 'payment-42'), 0, 12)), $number);
+        $this->assertThrows(fn () => Invoicing::receiptNumber(' '), InvoicingException::class);
+        $payment = [
+            'number' => $number, 'brand' => 'store', 'paidAt' => 1738071000, 'paymentReference' => 'payment-42',
+            'gross' => 1200, 'currency' => 'eur', 'description' => 'Abonnement', 'provider' => 'card',
+        ];
+        config([
+            'invoicing.connection' => 'unavailable',
+            'invoicing.receipt_archive' => $receipts,
+            'invoicing.brands' => ['store' => config('invoicing.brand') + ['language' => 'fr']],
+        ]);
+        $this->assertThrows(fn () => Invoicing::downloadReceipt($number), InvoicingException::class);
+        self::assertDirectoryDoesNotExist($receipts);
+        $pdf = DB::connection('ledger')->transaction(fn () => Invoicing::paymentReceipt($payment));
+        self::assertStringStartsWith('%PDF-', $pdf);
+        self::assertStringEqualsFile($receipts.'/'.$number.'.pdf', $pdf);
+        config(['invoicing.node' => 'unavailable', 'invoicing.brands' => []]);
+        self::assertSame($pdf, Invoicing::paymentReceipt($payment));
+        self::assertSame($pdf, Invoicing::downloadReceipt($number));
+        $this->assertThrows(fn () => Invoicing::downloadReceipt('../'.$number), InvoicingException::class);
+        $this->assertThrows(fn () => Invoicing::paymentReceipt([]), InvoicingException::class);
+        self::assertSame(0, DB::connection('ledger')->table('fiscal_documents')->count());
+    }
+
+    public function test_receipt_batches_do_not_consume_fiscal_numbers_or_share_a_transaction_with_issuance(): void
+    {
+        config(['invoicing.receipt_archive' => $this->directory.'/receipts']);
+        Invoicing::batch(function () {
+            foreach ([1, 2, 3] as $i) {
+                $number = 'R-'.$i;
+                $pdf = DB::connection('ledger')->transaction(fn () => Invoicing::paymentReceipt([
+                    'number' => $number, 'paidAt' => 1738071000 + $i, 'gross' => 2300,
+                    'currency' => 'usd', 'description' => 'Subscription', 'provider' => 'card',
+                ]));
+                self::assertSame($pdf, Invoicing::downloadReceipt($number));
+                if ($i === 1) {
+                    self::assertSame('0000000001', $this->sale()['number']);
+                }
+            }
+            self::assertSame('0000000002', $this->credit()['number']);
+        });
+        self::assertSame(2, FiscalDocument::count());
+    }
+
     public function test_receipt_reuses_the_first_complete_copy_without_issuing_a_fiscal_number(): void
     {
         $receipts = $this->directory.'/receipts';

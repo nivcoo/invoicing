@@ -16,6 +16,7 @@ use Symfony\Component\Process\Exception\ExceptionInterface;
 final class Engine
 {
     private ?IssuanceBatch $batch = null;
+    private ?IssuanceBatch $receiptBatch = null;
 
     public function __construct(
         private readonly Repository $config,
@@ -30,15 +31,20 @@ final class Engine
         }
 
         $batch = $this->batch = new IssuanceBatch($this->process);
+        $receipts = $this->receiptBatch = new IssuanceBatch($this->process);
         try {
             return $callback();
         } finally {
-            $this->batch = null;
-            $batch->close();
+            $this->batch = $this->receiptBatch = null;
+            try {
+                $batch->close();
+            } finally {
+                $receipts->close();
+            }
         }
     }
 
-    public function receipt(string $reference, Closure $render): string
+    public function receipt(string $reference, ?Closure $render = null): string
     {
         return ReceiptArchive::receipt($this->config->get('invoicing.receipt_archive'), $reference, $render);
     }
@@ -46,19 +52,25 @@ final class Engine
     public function run(string $command, array $data = []): array
     {
         $options = $this->config->get('invoicing');
-        $connection = $this->database->connection($options['connection']);
-        if ($connection->getTablePrefix() !== '') {
-            throw new InvoicingException('Select a database connection without a table prefix.');
-        }
-
-        $environment = [];
-        if ($command === 'schema') {
-            $data['driver'] = $connection->getDriverName();
+        $batch = $this->batch;
+        if ($command === 'receipt') {
+            $batch = $this->receiptBatch;
+            $environment = $this->receiptEnvironment();
         } else {
-            if ($connection->transactionLevel() > 0) {
-                throw new InvoicingException('Run invoicing after the database transaction has committed.');
+            $connection = $this->database->connection($options['connection']);
+            if ($connection->getTablePrefix() !== '') {
+                throw new InvoicingException('Select a database connection without a table prefix.');
             }
-            $environment = $this->environment($connection, $options['mysql_tls']);
+
+            $environment = [];
+            if ($command === 'schema') {
+                $data['driver'] = $connection->getDriverName();
+            } else {
+                if ($connection->transactionLevel() > 0) {
+                    throw new InvoicingException('Run invoicing after the database transaction has committed.');
+                }
+                $environment = $this->environment($connection, $options['mysql_tls']);
+            }
         }
 
         if (is_int($data['accountId'] ?? null)) {
@@ -67,8 +79,8 @@ final class Engine
         $data['config'] = $this->settings($options, $command);
         $runtime = [$options['node'], __DIR__.'/../../runtime/invoicing.mjs'];
         try {
-            if ($this->batch !== null && $options['timeout'] > 0 && in_array($command, ['invoice', 'credit'], true)) {
-                return $this->batch->run($runtime, $environment, $command, $data, $options['timeout']);
+            if ($batch !== null && $options['timeout'] > 0 && in_array($command, ['invoice', 'credit', 'receipt'], true)) {
+                return $batch->run($runtime, $environment, $command, $data, $options['timeout']);
             }
 
             $result = $this->process->timeout($options['timeout'])
@@ -96,7 +108,7 @@ final class Engine
             'firstNumber' => $options['first_number'],
             'numbering' => (object) array_filter($options['numbering'], static fn ($value) => $value !== null),
         ];
-        if (! in_array($command, ['invoice', 'credit', 'check'], true)) {
+        if (! in_array($command, ['invoice', 'credit', 'check', 'receipt'], true)) {
             return $settings;
         }
 
@@ -104,12 +116,27 @@ final class Engine
         $settings['brands'] = (object) ($options['brands'] ?? []);
         $settings['language'] = $options['language'];
         $settings['format'] = (object) $options['format'];
+        if ($command === 'receipt') {
+            return $settings;
+        }
         $archive = $command === 'credit' ? ($options['credit_archive'] ?? $options['archive']) : $options['archive'];
         if ($archive !== null) {
             $settings['archive'] = $archive;
         }
 
         return $settings;
+    }
+
+    private function receiptEnvironment(): array
+    {
+        $environment = [];
+        foreach (array_keys(getenv() + $_ENV + $_SERVER) as $key) {
+            if (preg_match('/^(DB_|DATABASE_|MYSQL_|MARIADB_|INVOICING_DATABASE_|INVOICING_MYSQL_)/i', (string) $key)) {
+                $environment[$key] = false;
+            }
+        }
+
+        return $environment;
     }
 
     private function environment(Connection $connection, bool $tls): array

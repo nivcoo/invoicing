@@ -32,6 +32,30 @@ final class Invoicing
         return $this->engine->run('credit', $adjustment);
     }
 
+    public static function receiptNumber(string $reference): string
+    {
+        if (trim($reference) === '' || str_contains($reference, "\0")) {
+            throw new InvoicingException('Invalid payment reference.');
+        }
+
+        return 'R-'.strtoupper(substr(hash('sha256', $reference), 0, 12));
+    }
+
+    public function paymentReceipt(array $data): string
+    {
+        $number = $data['number'] ?? null;
+        if (! is_string($number)) {
+            throw new InvoicingException('Missing receipt number.');
+        }
+
+        return $this->receipt($number, fn () => $this->decodePdf($this->engine->run('receipt', $data)));
+    }
+
+    public function downloadReceipt(string $number): string
+    {
+        return $this->engine->receipt($number);
+    }
+
     public function receipt(string $reference, Closure $render): string
     {
         return $this->engine->receipt($reference, $render);
@@ -96,7 +120,11 @@ final class Invoicing
 
     private function readPdf(string|int $accountId, array $reference): string
     {
-        $result = $this->engine->run('pdf', ['accountId' => (string) $accountId] + $reference);
+        return $this->decodePdf($this->engine->run('pdf', ['accountId' => (string) $accountId] + $reference));
+    }
+
+    private function decodePdf(array $result): string
+    {
         $pdf = base64_decode($result['base64'], true);
         if ($pdf === false || ! str_starts_with($pdf, '%PDF-')) {
             throw new InvoicingException('Invalid PDF returned by the invoicing engine.');

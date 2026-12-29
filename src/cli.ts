@@ -14,7 +14,7 @@ import { supportsCurrency } from "./model.js";
 import {
   collectEuroPublication, documentFormat, euVatQuarterCsv, existingDocument, fiscalHistory, fiscalInvoiceNumber,
   historicalRates, invoiceSeries, invoiceTotals,
-  issueCredit, issueInvoice, languageFor, priceLine, readDocumentPdf, salesJournalCsv, settleInvoice,
+  issueCredit, issueInvoice, languageFor, priceLine, readDocumentPdf, renderPaymentReceipt, salesJournalCsv, settleInvoice,
   type CreditAllocation, type DocumentFormat, type FiscalAmounts, type FiscalBrand, type FiscalCustomer, type FiscalParty,
   type FrenchTerms, type InvoiceDatabase, type InvoiceNumbering, type Invoicing, type PriceLineInput,
 } from "./index.js";
@@ -311,14 +311,34 @@ async function execute(command: string, input: Input, db: InvoiceDatabase, base:
   });
 }
 
-async function batch(db: InvoiceDatabase) {
+async function receipt(input: Input) {
+  fields<Input>(input, ["config", "number", "paidAt", "gross", "currency", "description", "provider", "paymentReference", "brand"]);
+  const options = object(input.config);
+  const seller = party(options.seller);
+  const test = options.test;
+  if (typeof test !== "boolean") throw new RequestError("Expected config.test to be a boolean");
+  const key = input.brand === undefined ? undefined : identifier(input.brand, "brand");
+  if (!key && Object.keys(profiles(options)).length) throw new RequestError("Missing receipt brand");
+  const { brand, format } = await presentation(options, seller.country, { brand: key });
+  const pdf = await renderPaymentReceipt({
+    seller, format, test,
+    number: identifier(input.number, "number"), paidAt: integer(input.paidAt, "paidAt"),
+    gross: integer(input.gross, "gross"), currency: text(input.currency, "currency"),
+    description: text(input.description, "description"), provider: text(input.provider, "provider"),
+    paymentReference: input.paymentReference == null ? undefined : text(input.paymentReference, "paymentReference"),
+  }, brand);
+  return { base64: Buffer.from(pdf).toString("base64") };
+}
+
+async function batch(db?: InvoiceDatabase) {
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of lines) {
     try {
       const { command, input } = object(JSON.parse(line));
-      if (command !== "invoice" && command !== "credit") throw new RequestError("Invalid batch command");
+      if (db ? command !== "invoice" && command !== "credit" : command !== "receipt")
+        throw new RequestError("Invalid batch command");
       const data = object(input);
-      const result = await execute(command, data, db, settings(data.config));
+      const result = db ? await execute(String(command), data, db, settings(data.config)) : await receipt(data);
       process.stdout.write(JSON.stringify({ result }) + "\n");
     } catch (error) {
       process.stdout.write(JSON.stringify({ error: errorMessage(error) }) + "\n");
@@ -331,11 +351,13 @@ async function batch(db: InvoiceDatabase) {
 
 async function main() {
   const command = process.argv[2];
-  const commands = ["schema", "init", "check", "invoice", "credit", "batch", "settle", "history", "pdf", "journal", "vat", "collect-rates", "historical-rates"];
+  const commands = ["schema", "init", "check", "invoice", "credit", "batch", "receipt", "receipt-batch", "settle", "history", "pdf", "journal", "vat", "collect-rates", "historical-rates"];
   if (process.argv.length !== 3 || !commands.includes(command))
     throw new RequestError("Expected one of " + commands.join(", "));
   if (command === "batch") return withDatabase(null, batch);
+  if (command === "receipt-batch") return batch();
   const input = object(await json(process.stdin));
+  if (command === "receipt") return receipt(input);
   const base = settings(input.config);
   if (command === "schema") {
     if (input.driver === "sqlite") return sqliteSchema(base);
@@ -390,7 +412,7 @@ async function withDatabase(init: ReturnType<typeof settings> | null, run: (db: 
 }
 
 const publicErrors = new Set([
-  "Fiscal brand mismatch", "Invalid fiscal brand", "Invalid fiscal logo dimensions",
+  "Invalid payment receipt", "Fiscal brand mismatch", "Invalid fiscal brand", "Invalid fiscal logo dimensions",
   "Invalid invoice options", "Invalid fiscal address", "Invalid invoice issue date", "Invoice precedes the last fiscal document",
   "Invalid ECB publication date", "Invalid or ambiguous ECB publication", "Invalid ECB exchange rate",
   "Conflicting ECB publications",

@@ -10,6 +10,7 @@ export { documentFormat, defaultFormat, languageFor } from "./format.js";
 export type { FiscalAmounts, FiscalBrand, FiscalCustomer, FiscalDocument, FiscalLine, FiscalParty, IssuedDocument, OptionalInvoiceField } from "./model.js";
 export { creditAmounts } from "./amounts.js";
 export { renderDocument } from "./pdf.js";
+export { renderPaymentReceipt, type PaymentReceipt } from "./receipt.js";
 export { type Adjustment, type InvoiceOptions, existingDocument, issueCredit, issueInvoice, readDocumentPdf } from "./ledger.js";
 export { fiscalHistory, fiscalInvoiceNumber, settleInvoice } from "./history.js";
 export {

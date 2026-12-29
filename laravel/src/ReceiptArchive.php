@@ -8,7 +8,7 @@ use Closure;
 
 final class ReceiptArchive
 {
-    public static function receipt(?string $directory, string $reference, Closure $render): string
+    public static function receipt(?string $directory, string $reference, ?Closure $render): string
     {
         if (! preg_match('/\A[A-Za-z0-9][A-Za-z0-9_-]{0,127}\z/', $reference)
             || preg_match('/\A(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])\z/i', $reference)) {
@@ -19,7 +19,8 @@ final class ReceiptArchive
         }
 
         $directory = rtrim($directory, '/\\');
-        if (is_link($directory) || (! is_dir($directory) && ! @mkdir($directory, 0700, true) && ! is_dir($directory))) {
+        if (is_link($directory) || (! is_dir($directory)
+            && ($render === null || (! @mkdir($directory, 0700, true) && ! is_dir($directory))))) {
             throw new InvoicingException('Invalid receipt archive directory.');
         }
 
@@ -29,6 +30,12 @@ final class ReceiptArchive
             return $existing;
         }
 
+        if ($render === null) {
+            throw new InvoicingException('Receipt archive missing.');
+        }
+        if (! function_exists('link')) {
+            throw new InvoicingException('Enable the PHP link function to archive payment receipts.');
+        }
         $pdf = self::validate($render());
         $temporary = $directory.'/.'.bin2hex(random_bytes(16)).'.tmp';
         $file = @fopen($temporary, 'xb');

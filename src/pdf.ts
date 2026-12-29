@@ -1,7 +1,6 @@
 import { isInvoiceNumber } from "../numbering.mjs";
-import type { PDFPage } from "pdf-lib";
 import { documentFormat, translationLanguage } from "./format.js";
-import { logoSize } from "./brand.js";
+import { documentLayout, margin } from "./layout.js";
 import { frenchMentions } from "./france.js";
 import { documentLabels } from "./labels.js";
 import { levEquivalent, levPerEuro } from "./lev.js";
@@ -11,7 +10,6 @@ import { invoiceTotals } from "./pricing.js";
 import { checkCustomer, operationKind, supportsCurrency, type FiscalBrand, type FiscalCustomer, type FiscalDocument, type OptionalInvoiceField } from "./model.js";
 import { toEuroMinor, validateEuroRate } from "./exchange.js";
 
-const margin = 40;
 const calendar = (timeZone: string) => new Intl.DateTimeFormat("en-GB", {
   day: "2-digit",
   month: "2-digit",
@@ -64,13 +62,6 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
   options: { allowMissing?: readonly OptionalInvoiceField[] } = {}): Promise<Uint8Array> {
   const format = documentFormat(doc.seller.country, doc.format);
   checkDocument(doc, options.allowMissing);
-  const [{ PDFDocument, PageSizes, rgb }, { documentText }] = await Promise.all([
-    import("pdf-lib"), import("./text.js"),
-  ]);
-  function colorFromHex(hex: string) {
-    const channel = (offset: number) => parseInt(hex.slice(offset, offset + 2), 16) / 255;
-    return rgb(channel(1), channel(3), channel(5));
-  }
   const frenchIssuer = doc.seller.country === "FR";
   const { groups, basis, serviceRule } = documentTaxes(doc, options.allowMissing);
   const mentions = frenchIssuer || doc.france ? frenchMentions(doc) : [];
@@ -80,18 +71,8 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
   if (basis) mentions.push(basis);
   if (doc.mentions) mentions.push(...doc.mentions);
   const issuerCalendar = frenchIssuer ? paris : sofia;
-  const pageSize = PageSizes[format.pageSize];
-  const [width, height] = pageSize;
-  const right = width - margin;
   const compact = doc.lines.length > 1;
   const pageTop = compact ? 110 : 118;
-  const bottom = height - 72;
-  const accent = colorFromHex(format.accent);
-  const ink = colorFromHex(format.ink ?? "#202127");
-  const grey = colorFromHex(format.muted ?? "#545761");
-  const rule = colorFromHex(format.rule ?? "#d9d6d1");
-  const paper = colorFromHex(format.paper ?? "#f9f8f5");
-  const { logoWidth, logoHeight } = logoSize(brand);
   const labels = documentLabels(format.language);
   const { primary, secondary, both } = labels;
   const headingHeight = secondary ? 41 : 28;
@@ -116,72 +97,15 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
     return fixed.replace(/(\.\d{2,}?)0+$/, "$1").replace(".", decimal);
   }
 
-  const pdf = await PDFDocument.create({ updateMetadata: false });
-  pdf.setTitle((doc.test ? "TEST • " : "") + both(kind) + " " + number);
-  pdf.setAuthor(doc.seller.name);
-  pdf.setCreator(brand.name);
-  pdf.setLanguage(primary.locale);
-  pdf.setCreationDate(new Date(doc.issuedAt * 1000));
-  const { regular, bold, measure, draw } = await documentText(pdf, brand, format.language);
-  const logo = await pdf.embedPng(brand.wordmark);
-  let page: PDFPage;
+  const { right, bottom, accent, ink, grey, paper, regular, bold, wrap, text, aligned, bar, addPage, save } =
+    await documentLayout(brand, format, {
+      title, subtitle, number, sample: doc.test ? both("sample") : undefined, subject: both(kind) + " " + number,
+      author: doc.seller.name, locale: primary.locale, timestamp: doc.issuedAt,
+    });
   let y = 0;
 
-  function wrap(value: string, maxWidth: number, size: number, font = regular) {
-    const text = value.normalize("NFC").trim().replace(/\s+/gu, " ");
-    if (!text || text.length > 4096)
-      throw new Error("Missing or unsupported fiscal text");
-    const lines: string[] = [];
-    let line = "";
-    for (const word of text.split(" ")) {
-      const next = line ? line + " " + word : word;
-      if (measure(next, size, font) <= maxWidth) {
-        line = next;
-        continue;
-      }
-      if (line) lines.push(line);
-      if (measure(word, size, font) <= maxWidth) {
-        line = word;
-        continue;
-      }
-      line = "";
-      for (const c of word) {
-        if (measure(line + c, size, font) > maxWidth) {
-          lines.push(line);
-          line = "";
-        }
-        line += c;
-      }
-    }
-    return [...lines, line];
-  }
-
-  function text(value: string, x: number, top: number, size = 10, font = regular, color = ink, max?: number) {
-    const measured = max === undefined ? 0 : measure(value, size, font);
-    const fitted = max !== undefined && measured > max ? size * max / measured : size;
-    if (fitted < 7) throw new Error("Fiscal label exceeds column width");
-    draw(page, value, x, height - top - size, fitted, font, color);
-  }
-
-  function aligned(value: string, x: number, top: number, size: number, font = regular, max = 270, color = ink) {
-    const measured = measure(value, size, font);
-    const fitted = Math.min(size, size * max / measured);
-    if (fitted < 7) throw new Error("Fiscal value exceeds column width");
-    text(value, x - Math.min(measured, max), top + size - fitted, fitted, font, color);
-  }
-
-  function bar(top: number, h = 0.65, color = rule, x = margin, end = right) {
-    page.drawRectangle({ x, y: height - top - h, width: end - x, height: h, color });
-  }
-
   function newPage() {
-    page = pdf.addPage(pageSize);
-    page.drawImage(logo, { x: margin, y: height - 61, ...logo.scaleToFit(logoWidth, logoHeight) });
-    if (doc.test) text(both("sample"), margin, 70, 9, bold);
-    aligned(title, right, 35, 20, bold);
-    aligned(subtitle, right, 65, 12, bold);
-    bar(99);
-    bar(99, 2, accent, margin, margin + 41);
+    addPage();
     y = pageTop;
   }
 
@@ -389,13 +313,5 @@ export async function renderDocument(doc: FiscalDocument, brand: FiscalBrand,
     }
     y += paragraphGap;
   }
-  const pages = pdf.getPages();
-  for (const [index, sheet] of pages.entries()) {
-    page = sheet;
-    bar(height - 58);
-    text(brand.footer, margin, height - 43, 9, bold, grey, right - margin - 230);
-    aligned(number + "     ·     " + (index + 1) + " / " + pages.length,
-      right, height - 43, 9, regular, 220, grey);
-  }
-  return pdf.save({ objectsPerTick: Infinity, updateFieldAppearances: false });
+  return save();
 }

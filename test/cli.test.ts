@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { PDFDocument } from "pdf-lib";
+import { pdfAssets } from "../assets.mjs";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,6 +53,29 @@ function ledger(t: TestContext, settings: object = config) {
   assert.deepEqual(run(url, "init", { config: settings }), { ok: true });
   return run.bind(null, url);
 }
+
+test("payment receipts render without a database using the selected brand and payment date", async () => {
+  const { wordmark } = await pdfAssets(config.brand.svg, []);
+  const brands = {
+    shop: { ...config.brand, language: "fr" },
+    store: { name: "Online store", footer: "Online store", language: "en", png: wordmark },
+  };
+  const payment = {
+    config: { test: false, seller: config.seller, brands }, number: "R-42", brand: "shop", paidAt: 1738071000,
+    gross: 1200, currency: "eur", provider: "card", description: "Abonnement", paymentReference: "payment-42",
+  };
+  for (const [brand, title] of [["shop", "Reçu de paiement"], ["store", "Payment receipt"]]) {
+    const { base64 } = run("", "receipt", { ...payment, brand });
+    const pdf = await PDFDocument.load(base64, { updateMetadata: false });
+    assert.equal(pdf.getPageCount(), 1);
+    assert.equal(pdf.getTitle(), title + " R-42");
+    assert.equal(pdf.getAuthor(), config.seller.name);
+    assert.equal(pdf.getCreationDate()?.getTime(), payment.paidAt * 1000);
+  }
+  for (const invalid of [{ gross: 0 }, { gross: 1.5 }, { currency: "jpy" }, { number: "../unsafe" },
+    { paidAt: 0 }, { paidAt: taxPoint + 3600 }, { brand: "unknown" }, { paymentReference: "" }, { vat: 7 }])
+    run("", "receipt", { ...payment, ...invalid }, false);
+});
 
 test("batch processes one document at a time and stops on a sanitized error", t => {
   const directory = mkdtempSync(join(tmpdir(), "invoicing-batch-"));

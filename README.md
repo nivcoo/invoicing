@@ -86,13 +86,29 @@ Invoicing::batch(function () use ($sales) {
 
 ### Reçus de paiement non fiscaux
 
-Définir `INVOICING_RECEIPT_ARCHIVE` avec le chemin absolu d’un répertoire privé dédié, sur un volume acceptant les liens physiques. L’application choisit une référence stable et unique par paiement, contrôle les droits d’accès et fournit son propre rendu PDF. Le reçu ne prend aucun numéro dans la série fiscale et ne figure pas dans le journal.
+Définir `INVOICING_RECEIPT_ARCHIVE` avec le chemin absolu d’un répertoire privé dédié, sur un volume acceptant les liens physiques. L’application contrôle les droits d’accès et associe chaque paiement à un numéro de reçu unique. Le reçu ne prend aucun numéro dans la série fiscale et ne figure pas dans le journal.
 
 ```php
-$pdf = Invoicing::receipt('R-000042', fn (): string => $renderer->output());
+$number = Invoicing::receiptNumber('payment-42');
+$pdf = Invoicing::paymentReceipt([
+    'number' => $number,
+    'brand' => 'boutique',
+    'paidAt' => 1738071000,
+    'gross' => 1200,
+    'currency' => 'eur',
+    'description' => 'Abonnement mensuel',
+    'provider' => 'carte',
+    'paymentReference' => 'PAY-42',
+]);
+
+$storedPdf = Invoicing::downloadReceipt($number);
 ```
 
-La référence commence par une lettre ou un chiffre ASCII. Elle accepte ensuite lettres et chiffres ASCII, tirets et traits de soulignement, dans la limite de 128 caractères. Éviter les noms de périphériques Windows et les références qui diffèrent uniquement par la casse. Le premier PDF publié reste dans `R-000042.pdf`. Les appels suivants relisent le fichier sans relancer le rendu. En cas d’appels simultanés, le rendu peut s’exécuter plusieurs fois. Il doit donc rester sans effet de bord. Un PDF incomplet ou illisible provoque une `InvoicingException`. Restaurer alors le fichier depuis une sauvegarde vérifiée.
+`receiptNumber()` transforme une référence interne stable en `R-` suivi des 12 premiers caractères hexadécimaux du SHA-256 en majuscules. Vérifier l’unicité en base et fournir un autre numéro en cas de collision. `paymentReference` est une référence facultative imprimée sur le reçu. Ne pas y placer une donnée privée. Indiquer `paidAt` en secondes Unix et `gross` en centimes. Le PDF montre la quantité 1 et le montant payé, sans ventilation de TVA. Il reprend le vendeur, le logo PNG ou SVG et la mise en page de la marque. Utiliser une clé de `brands` ou omettre `brand` avec la marque unique. Les libellés sont en français pour une marque francophone et en anglais sinon.
+
+Les deux méthodes renvoient les octets du PDF. Le premier exemplaire reste dans l’archive sous le nom `<numéro>.pdf`. Tout nouvel appel avec ce numéro renvoie cet exemplaire, même si les données changent. `downloadReceipt()` échoue si le PDF manque. Le rendu peut s’exécuter pendant une transaction de l’application, avec un processus Node dédié aux reçus dans `batch()`. Il ne consulte pas le registre. Si la transaction est annulée, le PDF reste dans l’archive. Reprendre avec le même numéro.
+
+Pour fournir son propre PDF, appeler `Invoicing::receipt('R-000042', fn (): string => $renderer->output())`. En cas d’appels simultanés, le rendu peut s’exécuter plusieurs fois. Il doit donc rester sans effet de bord. Le numéro commence par une lettre ou un chiffre ASCII. Il accepte ensuite lettres et chiffres ASCII, tirets et traits de soulignement, dans la limite de 128 caractères. Éviter les noms de périphériques Windows et les références qui diffèrent uniquement par la casse. Un PDF incomplet ou illisible provoque une `InvoicingException`. Restaurer alors le fichier depuis une sauvegarde vérifiée.
 
 ### Consultation et exports fiscaux
 
@@ -248,7 +264,9 @@ Pour les intégrations hors Laravel, installer le paquet npm dans les dépendanc
 
 Pour réutiliser le moteur, lancer `invoicing batch`. Envoyer une ligne JSON par pièce, avec `command` égal à `invoice` ou `credit` et `input` contenant l’objet complet de la commande, configuration comprise. Attendre la ligne `{"result":…}` sur la sortie standard avant la pièce suivante. En cas d’erreur de traitement, le moteur écrit `{"error":"…"}` sur cette même sortie et s’arrête avec un code non nul. Fermer l’entrée standard à la fin du lot. Si le processus s’arrête sans réponse complète, vérifier le registre ou rejouer la même référence.
 
-Définir `INVOICING_DATABASE_URL` dans l’environnement du processus. Donner un chemin SQLite privé, une URL `file:` ou une URL `mysql://utilisateur:mot-de-passe@hote:3306/base` pour les deux serveurs SQL. Encoder les caractères spéciaux des identifiants dans l’URL, sans paramètres ni fragment. Pour une connexion distante, activer `INVOICING_MYSQL_TLS=true` avec un certificat reconnu.
+Pour obtenir un reçu sans accès SQL, utiliser `invoicing receipt` avec les champs de `paymentReceipt()` et la configuration serveur dans `config`. La réponse contient le PDF en `base64`. Pour plusieurs reçus, lancer `invoicing receipt-batch` et suivre le même protocole que `batch` avec `command` égal à `receipt`. En JavaScript, `renderPaymentReceipt(receipt, brand)` renvoie un `Uint8Array`. Fournir `seller`, `test` et le `format` souhaité dans le reçu puis les ressources dans le paramètre `brand`. Hors Laravel, l’application conserve le PDF.
+
+Pour les commandes du registre, définir `INVOICING_DATABASE_URL` dans l’environnement du processus. Donner un chemin SQLite privé, une URL `file:` ou une URL `mysql://utilisateur:mot-de-passe@hote:3306/base` pour les deux serveurs SQL. Encoder les caractères spéciaux des identifiants dans l’URL, sans paramètres ni fragment. Pour une connexion distante, activer `INVOICING_MYSQL_TLS=true` avec un certificat reconnu.
 
 Utiliser `INVOICING_MYSQL_CA` pour le chemin d’un certificat CA privé ou `INVOICING_MYSQL_SOCKET` pour un socket local. Enregistrer cette vente de test dans `vente.json`. Le champ `config` est commun à toutes les commandes et doit être construit côté serveur. En production, renseigner `config.test` à `false` et fournir le chemin absolu d’une archive privée durable dans `config.archive`. Fournir un logo de confiance dans `brand.png` en base64, dans `brand.svg` en texte ou dans `brand.logo` par chemin absolu.
 
